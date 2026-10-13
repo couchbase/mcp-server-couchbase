@@ -222,3 +222,16 @@ class ServerSpec:
     #: filtered as writes; the extra read requirement only stops a write-only
     #: token from retrieving data through a tool it could not read with.
     dual_scope_tool_names: frozenset[str] = frozenset()
+
+    #: Appended last, as the note on ``supports_multiple_workers`` asks.
+    #:
+    #: Named job-shaped groupings of this server's tools. A name maps to the
+    #: tool names it contains, and every name must exist in
+    #: ``tools.all_tool_names`` — checked across every server by
+    #: ``tests/unit/test_server_specs.py``, by reading the spec.
+    #:
+    #: Per server rather than global, for the same reason ``scope_hints`` is:
+    #: a set naming another server's tools would be a fact in the wrong place,
+    #: and nothing would report it. A server that declares none behaves
+    #: exactly as it does today.
+    tool_sets: Mapping[str, frozenset[str]] = field(default_factory=dict)
