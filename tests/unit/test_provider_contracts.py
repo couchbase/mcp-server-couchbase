@@ -25,15 +25,37 @@ from typing import Any, Generic, Protocol
 
 import pytest
 
+from cb_mcp.cluster_auth import ClusterJwtConfig, ClusterTokenSource
 from cb_mcp.core.contracts import ClusterProvider, ProviderLifecycle
 from cb_mcp.utils.operational_insights.contracts import OperationalInsightsProvider
 from providers.operational import OperationalClusterProvider
 from providers.operational_insights import OperationalInsightsClusterProvider
+from providers.operational_jwt import JwtOperationalClusterProvider
 
 #: Settings are never read at construction time — every provider connects
 #: lazily on the first ``get_cluster`` — so an empty mapping is enough to
 #: build one and inspect its instance attributes.
 _NO_SETTINGS: dict[str, Any] = {}
+
+_JWT_CONFIG = ClusterJwtConfig(
+    token_url="https://auth.example.com/oauth/token",
+    client_id="mcp-server",
+    client_secret="secret",
+    audience="couchbase-cluster",
+)
+
+
+def _jwt_provider(settings: dict[str, Any]) -> JwtOperationalClusterProvider:
+    """The JWT provider takes a token source as well as settings.
+
+    A function rather than the class so the parametrized cases below can
+    keep calling ``provider_cls(settings=...)``. No HTTP client is built:
+    the source is never asked for a token here.
+    """
+    return JwtOperationalClusterProvider(
+        settings=settings,
+        token_source=ClusterTokenSource(_JWT_CONFIG, http_client=object()),  # type: ignore[arg-type]
+    )
 
 
 def _protocol_members(protocol: type) -> set[str]:
@@ -75,6 +97,7 @@ def test_lifecycle_protocol_declares_exactly_what_shared_code_calls():
     ("provider_cls", "protocol"),
     [
         pytest.param(OperationalClusterProvider, ClusterProvider, id="operational"),
+        pytest.param(_jwt_provider, ClusterProvider, id="operational-jwt"),
         pytest.param(
             OperationalInsightsClusterProvider,
             OperationalInsightsProvider,
@@ -101,6 +124,7 @@ def test_provider_implements_its_protocol(provider_cls, protocol):
     "provider_cls",
     [
         pytest.param(OperationalClusterProvider, id="operational"),
+        pytest.param(_jwt_provider, id="operational-jwt"),
         pytest.param(OperationalInsightsClusterProvider, id="operational-insights"),
     ],
 )

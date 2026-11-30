@@ -187,3 +187,23 @@ ALLOWED_OAUTH_ALGORITHMS = [
     "PS512",
 ]
 DEFAULT_OAUTH_ALGORITHM = "RS256"
+
+# --- Cluster-side JWT authentication ----------------------------------------
+# These govern the second auth hop: how this server authenticates *to the
+# Couchbase cluster*, as distinct from the OAuth settings above, which govern
+# how MCP clients authenticate to this server.
+
+# Seconds before a cluster token's `exp` at which it is treated as expired and
+# renewed. Covers clock skew between this host and the authorization server
+# plus the round trip of the renewal itself.
+CLUSTER_JWT_REFRESH_SKEW_SECONDS = 60
+
+# Assumed lifetime when an authorization server omits `expires_in`. Short on
+# purpose: an over-long guess would keep a dead token in use, while an early
+# renewal costs one extra token request.
+CLUSTER_JWT_ASSUMED_TTL_SECONDS = 300
+
+# How long to wait on the authorization server's token endpoint.
+CLUSTER_JWT_TOKEN_REQUEST_TIMEOUT_SECONDS = 10
+
+CLUSTER_JWT_GRANT_CLIENT_CREDENTIALS = "client_credentials"

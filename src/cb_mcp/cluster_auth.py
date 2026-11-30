@@ -1,0 +1,334 @@
+"""Cluster-side JWT authentication for the Couchbase MCP Server.
+
+This module owns the *second* authentication hop. ``cb_mcp.auth`` governs how
+MCP clients authenticate to this server (OAuth bearer JWTs validated against a
+customer JWKS); this module governs how this server authenticates to the
+Couchbase cluster.
+
+Today it implements one mode: **client credentials**. The server obtains a
+single cluster-audienced JWT from the customer's authorization server with the
+OAuth ``client_credentials`` grant, presents it to the cluster in place of a
+static username/password, and renews it before it expires. That gives the
+deployment one *application* identity managed in the IdP — not per-user
+identity, which requires RFC 8693 token exchange and an incoming user token.
+
+Two consequences follow from that and are enforced here rather than left to
+documentation:
+
+* The mode is all-or-nothing. If it is configured it must be configured
+  completely, and it cannot be combined with static cluster credentials.
+* It fails closed. A server that cannot obtain a token does not fall back to
+  any other credential; it raises.
+
+Provider-agnostic: any authorization server that implements the
+``client_credentials`` grant with ``client_secret_post`` client authentication
+and can mint a token audienced for the cluster works.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from .utils.constants import (
+    CLUSTER_JWT_ASSUMED_TTL_SECONDS,
+    CLUSTER_JWT_GRANT_CLIENT_CREDENTIALS,
+    CLUSTER_JWT_REFRESH_SKEW_SECONDS,
+    CLUSTER_JWT_TOKEN_REQUEST_TIMEOUT_SECONDS,
+    LOGGER_NAMESPACE,
+)
+
+logger = logging.getLogger(f"{LOGGER_NAMESPACE}.cluster_auth")
+
+
+class ClusterAuthConfigError(Exception):
+    """Invalid or incomplete cluster-JWT settings.
+
+    Framework-agnostic; the CLI layer re-raises it as a ``click.UsageError``.
+    """
+
+
+class ClusterTokenError(Exception):
+    """A cluster token could not be obtained.
+
+    Raised instead of returning ``None`` so that no caller can mistake a failed
+    token request for "no authentication configured" and quietly continue with
+    another credential.
+    """
+
+
+@dataclass(frozen=True)
+class ClusterJwtConfig:
+    """Resolved client-credentials coordinates for the cluster hop.
+
+    ``client_secret`` is a secret. ``__repr__`` is overridden so it cannot
+    reach a log line, a traceback frame summary or a crash report by accident.
+    """
+
+    token_url: str
+    client_id: str
+    client_secret: str
+    audience: str
+    scope: str | None = None
+
+    def __repr__(self) -> str:
+        return (
+            f"ClusterJwtConfig(token_url={self.token_url!r}, "
+            f"client_id={self.client_id!r}, client_secret='***', "
+            f"audience={self.audience!r}, scope={self.scope!r})"
+        )
+
+
+class ClusterTokenSource:
+    """Supplies a currently-valid cluster-audienced JWT.
+
+    One instance per server process. ``token()`` returns a cached token until
+    it is within :data:`CLUSTER_JWT_REFRESH_SKEW_SECONDS` of expiry, then
+    requests a fresh one.
+
+    Expiry is tracked on the monotonic clock, not the wall clock: ``expires_in``
+    is a duration, and a wall-clock step (NTP correction, container resume)
+    would otherwise either expire a good token early or keep a dead one in use.
+
+    Tool handlers run in FastMCP's thread pool, so concurrent callers coalesce
+    on a ``threading.Lock`` rather than an ``asyncio.Lock`` — matching
+    ``OperationalClusterProvider``.
+    """
+
+    def __init__(
+        self,
+        config: ClusterJwtConfig,
+        *,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self._config = config
+        self._client = http_client or httpx.Client(
+            timeout=CLUSTER_JWT_TOKEN_REQUEST_TIMEOUT_SECONDS
+        )
+        self._owns_client = http_client is None
+        self._token: str | None = None
+        self._expires_at = 0.0
+        self._lock = threading.Lock()
+
+    @property
+    def audience(self) -> str:
+        return self._config.audience
+
+    @property
+    def client_id(self) -> str:
+        return self._config.client_id
+
+    def token(self) -> str:
+        """Return a valid cluster token, requesting a new one when needed.
+
+        Raises:
+            ClusterTokenError: when a token cannot be obtained. The caller must
+                not fall back to another credential.
+        """
+        with self._lock:
+            if self._token is not None and not self._is_stale():
+                return self._token
+            return self._request_token()
+
+    def invalidate(self) -> None:
+        """Drop the cached token so the next ``token()`` call requests a fresh one.
+
+        For callers that learn from the cluster that the token is no longer
+        accepted — the SDK's ``auth stale`` signal, or a 401 from a REST
+        endpoint — before this source's own expiry estimate says so.
+        """
+        with self._lock:
+            self._token = None
+            self._expires_at = 0.0
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def _is_stale(self) -> bool:
+        return time.monotonic() >= self._expires_at - CLUSTER_JWT_REFRESH_SKEW_SECONDS
+
+    def _request_token(self) -> str:
+        """Perform the client-credentials request. Caller holds the lock."""
+        renewal = self._token is not None
+        payload: dict[str, str] = {
+            "grant_type": CLUSTER_JWT_GRANT_CLIENT_CREDENTIALS,
+            "client_id": self._config.client_id,
+            "client_secret": self._config.client_secret,
+            "audience": self._config.audience,
+        }
+        if self._config.scope:
+            payload["scope"] = self._config.scope
+
+        try:
+            response = self._client.post(self._config.token_url, data=payload)
+        except httpx.HTTPError as e:
+            self._token = None
+            self._expires_at = 0.0
+            logger.error(
+                "Cluster token request failed: could not reach the authorization "
+                "server at %s (%s)",
+                self._config.token_url,
+                type(e).__name__,
+            )
+            raise ClusterTokenError(
+                f"Could not reach the authorization server at "
+                f"{self._config.token_url}: {type(e).__name__}"
+            ) from e
+
+        if response.status_code != httpx.codes.OK:
+            self._token = None
+            self._expires_at = 0.0
+            # The body is deliberately not logged or raised: an error response
+            # from a token endpoint can echo the request, secret included.
+            logger.error(
+                "Cluster token request rejected with HTTP %s by %s (client_id=%s, "
+                "audience=%s)",
+                response.status_code,
+                self._config.token_url,
+                self._config.client_id,
+                self._config.audience,
+            )
+            raise ClusterTokenError(
+                f"Authorization server returned HTTP {response.status_code} for "
+                f"the cluster token request (client_id={self._config.client_id}, "
+                f"audience={self._config.audience})."
+            )
+
+        token, lifetime = self._parse_token_response(response)
+        self._token = token
+        self._expires_at = time.monotonic() + lifetime
+        logger.info(
+            "Cluster token %s (client_id=%s, audience=%s, lifetime=%ss)",
+            "renewed" if renewal else "acquired",
+            self._config.client_id,
+            self._config.audience,
+            lifetime,
+        )
+        return token
+
+    def _parse_token_response(self, response: httpx.Response) -> tuple[str, float]:
+        """Extract ``(access_token, lifetime_seconds)`` from a token response."""
+        try:
+            body: Any = response.json()
+        except ValueError as e:
+            raise ClusterTokenError(
+                "Authorization server returned a non-JSON token response."
+            ) from e
+
+        if not isinstance(body, dict):
+            raise ClusterTokenError(
+                "Authorization server returned a token response that is not a "
+                "JSON object."
+            )
+
+        token = body.get("access_token")
+        if not isinstance(token, str) or not token:
+            raise ClusterTokenError(
+                "Authorization server's token response carried no access_token."
+            )
+
+        return token, _lifetime_seconds(body.get("expires_in"))
+
+
+def _lifetime_seconds(expires_in: object) -> float:
+    """Return a usable token lifetime from an ``expires_in`` field.
+
+    Falls back to :data:`CLUSTER_JWT_ASSUMED_TTL_SECONDS` when the field is
+    absent or unusable. A value at or below the refresh skew would make every
+    token stale on arrival and spin the renewal path, so it is floored.
+    """
+    if isinstance(expires_in, bool) or not isinstance(expires_in, int | float | str):
+        return float(CLUSTER_JWT_ASSUMED_TTL_SECONDS)
+    try:
+        lifetime = float(expires_in)
+    except (TypeError, ValueError):
+        return float(CLUSTER_JWT_ASSUMED_TTL_SECONDS)
+    if lifetime <= 0:
+        return float(CLUSTER_JWT_ASSUMED_TTL_SECONDS)
+    return max(lifetime, CLUSTER_JWT_REFRESH_SKEW_SECONDS + 1.0)
+
+
+#: CLI flag / env-var pairs for the required client-credentials settings, in
+#: the order they are reported when some are missing.
+_REQUIRED_FIELDS = (
+    ("--cluster-jwt-token-url / CB_MCP_CLUSTER_JWT_TOKEN_URL", "token_url"),
+    ("--cluster-jwt-client-id / CB_MCP_CLUSTER_JWT_CLIENT_ID", "client_id"),
+    ("--cluster-jwt-client-secret / CB_MCP_CLUSTER_JWT_CLIENT_SECRET", "client_secret"),
+    ("--cluster-jwt-audience / CB_MCP_CLUSTER_JWT_AUDIENCE", "audience"),
+)
+
+
+def resolve_cluster_jwt(
+    *,
+    token_url: str | None,
+    client_id: str | None,
+    client_secret: str | None,
+    audience: str | None,
+    scope: str | None = None,
+    password: str | None = None,
+    client_cert_path: str | None = None,
+    client_key_path: str | None = None,
+) -> ClusterJwtConfig | None:
+    """Resolve cluster-JWT settings into a config, or ``None`` when not configured.
+
+    Contract:
+      - None of the four required settings given: the mode is off. Returns
+        ``None`` silently, leaving static credentials in charge.
+      - Some but not all given: raises, so a half-configured deployment fails
+        at startup rather than silently authenticating as the static user.
+      - All given *and* a static cluster credential also given: raises. The two
+        modes cannot be combined, and preferring one silently would make the
+        server's cluster identity depend on which branch happened to win.
+
+    ``scope`` is optional: some authorization servers key the cluster claims off
+    a requested scope, others off the audience alone.
+
+    Raises:
+        ClusterAuthConfigError: on incomplete or conflicting configuration. The
+            CLI layer translates this into a ``click.UsageError``.
+    """
+    values = {
+        "token_url": token_url,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "audience": audience,
+    }
+    provided = {name for name, value in values.items() if value}
+
+    if not provided:
+        return None
+
+    if len(provided) != len(values):
+        missing = [label for label, name in _REQUIRED_FIELDS if name not in provided]
+        raise ClusterAuthConfigError(
+            "Incomplete cluster JWT configuration. To authenticate to the "
+            "cluster with client credentials, set all of: "
+            + ", ".join(label for label, _ in _REQUIRED_FIELDS)
+            + f". Missing: {missing}."
+        )
+
+    conflicts = []
+    if password:
+        conflicts.append("--password / CB_PASSWORD")
+    if client_cert_path or client_key_path:
+        conflicts.append("--client-cert-path / --client-key-path")
+    if conflicts:
+        raise ClusterAuthConfigError(
+            "Cluster JWT settings cannot be combined with static cluster "
+            f"credentials. Remove either the cluster JWT settings or: "
+            f"{', '.join(conflicts)}."
+        )
+
+    return ClusterJwtConfig(
+        token_url=token_url,  # type: ignore[arg-type]
+        client_id=client_id,  # type: ignore[arg-type]
+        client_secret=client_secret,  # type: ignore[arg-type]
+        audience=audience,  # type: ignore[arg-type]
+        scope=scope,
+    )
