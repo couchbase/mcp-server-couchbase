@@ -46,8 +46,10 @@ from fastmcp.server.auth import AuthProvider
 
 from ..audit.config import ResolvedAuditConfig, resolve_audit_config
 from ..auth import OAuthConfigError, resolve_oauth
+from ..cluster_auth import ClusterAuthConfigError, ClusterJwtConfig, resolve_cluster_jwt
 from ..core.cli.options import (
     audit_options,
+    cluster_jwt_options,
     compose,
     credential_options,
     embedding_options,
@@ -295,6 +297,48 @@ class OAuthParams:
 
 
 @dataclass(frozen=True)
+class ClusterJwtParams:
+    """Client-credentials coordinates for the cluster hop.
+
+    Unlike :class:`OAuthParams` this carries a real secret, so ``as_settings``
+    is the only place the value is handed on and
+    ``cb_mcp.utils.environment`` classifies it presence-only.
+    """
+
+    token_url: str | None
+    client_id: str | None
+    client_secret: str | None
+    audience: str | None
+    scope: str | None
+
+    @classmethod
+    def from_click(cls, params: Mapping[str, Any]) -> "ClusterJwtParams":
+        return cls(
+            token_url=params["cluster_jwt_token_url"],
+            client_id=params["cluster_jwt_client_id"],
+            client_secret=params["cluster_jwt_client_secret"],
+            audience=params["cluster_jwt_audience"],
+            scope=params["cluster_jwt_scope"],
+        )
+
+    def as_settings(self, *, enabled: bool) -> dict[str, Any]:
+        """The cluster-JWT slice of ``settings``.
+
+        ``enabled`` comes from :meth:`CliParams.resolve_cluster_auth`, which is
+        what decides whether the mode is active; the raw fields alone cannot
+        say so, because an incomplete set raises rather than enabling it.
+        """
+        return {
+            "cluster_jwt_enabled": enabled,
+            "cluster_jwt_token_url": self.token_url,
+            "cluster_jwt_client_id": self.client_id,
+            "cluster_jwt_client_secret": self.client_secret,
+            "cluster_jwt_audience": self.audience,
+            "cluster_jwt_scope": self.scope,
+        }
+
+
+@dataclass(frozen=True)
 class EmbeddingParams:
     """The seven CB_MCP_EMBEDDING_MODEL_* flags, resolved. All optional — see embedding_options
     in core/cli/options.py; validated at tool-call time, not CLI-parse time,
@@ -439,6 +483,7 @@ class CliParams:
     transport: TransportParams
     gating: GatingParams
     oauth: OAuthParams
+    cluster_jwt: ClusterJwtParams
     embedding: EmbeddingParams
     #: Raw audit flags, resolved lazily by :attr:`audit`.
     audit_params: Mapping[str, Any] = field(default_factory=dict, repr=False)
@@ -492,6 +537,7 @@ class CliParams:
             transport=TransportParams.from_click(params),
             gating=GatingParams.from_click(params),
             oauth=OAuthParams.from_click(params),
+            cluster_jwt=ClusterJwtParams.from_click(params),
             embedding=EmbeddingParams.from_click(params),
             # Carried raw, not resolved: see :attr:`audit` for why resolution
             # must happen after logging is configured. Narrowed to the audit
@@ -523,6 +569,28 @@ class CliParams:
                 resource_name=spec.display_name,
             )
         except OAuthConfigError as e:
+            raise click.UsageError(str(e)) from e
+
+    def resolve_cluster_auth(self) -> ClusterJwtConfig | None:
+        """The cluster-JWT config, or ``None`` when the mode is not configured.
+
+        Needs the credential slice as well as the cluster-JWT flags, because
+        the two modes are mutually exclusive and that is checked here rather
+        than at connection time — a deployment that configured both should
+        fail at startup, not on its first tool call.
+        """
+        try:
+            return resolve_cluster_jwt(
+                token_url=self.cluster_jwt.token_url,
+                client_id=self.cluster_jwt.client_id,
+                client_secret=self.cluster_jwt.client_secret,
+                audience=self.cluster_jwt.audience,
+                scope=self.cluster_jwt.scope,
+                password=self.credentials.get("password"),
+                client_cert_path=self.credentials.get("client_cert_path"),
+                client_key_path=self.credentials.get("client_key_path"),
+            )
+        except ClusterAuthConfigError as e:
             raise click.UsageError(str(e)) from e
 
 
@@ -589,6 +657,7 @@ def build_settings(
     *,
     gated: GatedTools,
     oauth_enabled: bool,
+    cluster_jwt_enabled: bool,
     serving: ServingConfig,
 ) -> dict[str, Any]:
     """Assemble the ``settings`` mapping the whole runtime reads.
@@ -619,6 +688,7 @@ def build_settings(
             "allowed_origins": list(cli.transport.allowed_origins),
             "allowed_hosts": list(cli.transport.allowed_hosts),
             **cli.oauth.as_settings(enabled=oauth_enabled),
+            **cli.cluster_jwt.as_settings(enabled=cluster_jwt_enabled),
             **cli.embedding.as_settings(),
             "disabled_tools": gated.disabled,
             "confirmation_required_tools": gated.confirmation_required,
@@ -665,6 +735,7 @@ def server_options(
         tool_gating_options,
         logging_options(default_log_file=default_log_file),
         oauth_options,
+        cluster_jwt_options,
         audit_options,
         embedding_options,
     )

@@ -78,6 +78,12 @@ def test_secret_paths_redacted_to_presence_booleans():
         "oauth_mcp_base_url": None,
         "oauth_scope_read_label": None,
         "oauth_scope_write_label": None,
+        # cluster-JWT coordinates: safe keys, absent in input → None
+        "cluster_jwt_enabled": None,
+        "cluster_jwt_token_url": None,
+        "cluster_jwt_client_id": None,
+        "cluster_jwt_audience": None,
+        "cluster_jwt_scope": None,
         # embedding config: safe keys absent in input → None
         "embedding_provider": None,
         "embedding_model": None,
@@ -86,6 +92,7 @@ def test_secret_paths_redacted_to_presence_booleans():
         # presence-only keys: values redacted to booleans
         "password_configured": True,
         "ca_cert_path_configured": True,
+        "cluster_jwt_client_secret_configured": False,
         "client_cert_path_configured": True,
         "client_key_path_configured": True,
         "embedding_api_key_configured": False,

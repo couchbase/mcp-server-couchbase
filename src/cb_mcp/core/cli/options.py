@@ -494,6 +494,63 @@ oauth_options = compose(
 """OAuth resource-server configuration. Shared by every server; scope label defaults are per-server."""
 
 
+cluster_jwt_options = compose(
+    click.option(
+        "--cluster-jwt-token-url",
+        "cluster_jwt_token_url",
+        envvar="CB_MCP_CLUSTER_JWT_TOKEN_URL",
+        default=None,
+        help="Token endpoint of the authorization server the server asks for a "
+        "cluster-audienced JWT (e.g. https://auth.example.com/oauth/token). "
+        "Setting this, --cluster-jwt-client-id, --cluster-jwt-client-secret and "
+        "--cluster-jwt-audience makes the server authenticate to Couchbase with "
+        "a JWT obtained via the client-credentials grant instead of a static "
+        "username and password. Requires Couchbase Server with JWT "
+        "authentication configured for this issuer.",
+    ),
+    click.option(
+        "--cluster-jwt-client-id",
+        "cluster_jwt_client_id",
+        envvar="CB_MCP_CLUSTER_JWT_CLIENT_ID",
+        default=None,
+        help="OAuth client id the server authenticates to the authorization "
+        "server with. This identity, not a database user, is what the cluster "
+        "attributes operations to.",
+    ),
+    click.option(
+        "--cluster-jwt-client-secret",
+        "cluster_jwt_client_secret",
+        envvar="CB_MCP_CLUSTER_JWT_CLIENT_SECRET",
+        default=None,
+        help="OAuth client secret for --cluster-jwt-client-id. Prefer the "
+        "environment variable over the flag so the secret does not reach the "
+        "process table or shell history.",
+    ),
+    click.option(
+        "--cluster-jwt-audience",
+        "cluster_jwt_audience",
+        envvar="CB_MCP_CLUSTER_JWT_AUDIENCE",
+        default=None,
+        help="Audience the cluster token is minted for. Must match an audience "
+        "configured for this issuer in the cluster's JWT settings.",
+    ),
+    click.option(
+        "--cluster-jwt-scope",
+        "cluster_jwt_scope",
+        envvar="CB_MCP_CLUSTER_JWT_SCOPE",
+        default=None,
+        help="Optional scope to request alongside the audience, for "
+        "authorization servers that key the cluster token's claims off a "
+        "requested scope rather than the audience alone.",
+    ),
+)
+"""Cluster-side JWT (client-credentials) configuration: how this server
+authenticates *to the cluster*, as distinct from oauth_options above, which is
+how MCP clients authenticate to this server. Composed for every server; only
+the operational server currently acts on it, in the same way embedding_options
+is shared but read by one server."""
+
+
 audit_options = compose(
     click.option(
         "--audit-log-enabled",

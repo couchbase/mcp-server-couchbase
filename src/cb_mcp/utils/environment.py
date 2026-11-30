@@ -82,6 +82,14 @@ _SAFE_SETTINGS_KEYS = (
     "oauth_mcp_base_url",
     "oauth_scope_read_label",
     "oauth_scope_write_label",
+    # Cluster-side JWT config. The client secret is the only secret here
+    # and is classified presence-only below; the rest are IdP coordinates
+    # and an identifier.
+    "cluster_jwt_enabled",
+    "cluster_jwt_token_url",
+    "cluster_jwt_client_id",
+    "cluster_jwt_audience",
+    "cluster_jwt_scope",
 )
 
 # Settings whose presence is diagnostically useful but whose values are
@@ -92,6 +100,7 @@ _SAFE_SETTINGS_KEYS = (
 _PRESENCE_ONLY_KEYS = (
     "password",
     "ca_cert_path",
+    "cluster_jwt_client_secret",
 )
 
 
