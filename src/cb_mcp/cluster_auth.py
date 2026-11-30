@@ -200,7 +200,14 @@ class ClusterTokenSource:
                 f"audience={self._config.audience})."
             )
 
-        token, lifetime = self._parse_token_response(response)
+        try:
+            token, lifetime = self._parse_token_response(response)
+        except ClusterTokenError:
+            # A malformed 200 clears the cache for the same reason an
+            # error status does: nothing usable was obtained.
+            self._token = None
+            self._expires_at = 0.0
+            raise
         self._token = token
         self._expires_at = time.monotonic() + lifetime
         logger.info(

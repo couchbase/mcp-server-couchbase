@@ -267,6 +267,25 @@ class TestFailsClosed:
         with pytest.raises(ClusterTokenError, match="non-JSON"):
             source.token()
 
+    def test_a_malformed_success_response_also_clears_the_cache(
+        self, monkeypatch
+    ) -> None:
+        """A 200 carrying no token is as unusable as an error status."""
+        source, _ = _source(
+            [
+                _response({"access_token": "t1", "expires_in": 3600}),
+                _response({"token_type": "Bearer"}),
+            ]
+        )
+        now = 1000.0
+        monkeypatch.setattr("cb_mcp.cluster_auth.time.monotonic", lambda: now)
+        assert source.token() == "t1"
+
+        now = 1000.0 + 3600
+        with pytest.raises(ClusterTokenError):
+            source.token()
+        assert source._token is None
+
     def test_a_cached_token_is_dropped_when_renewal_fails(self, monkeypatch) -> None:
         """A failed renewal must not leave the previous token in service."""
         source, _ = _source(
