@@ -37,6 +37,7 @@ from ...utils.operational.index_utils import (
     process_index_data_from_rest_api,
     validate_filter_params,
 )
+from ...utils.operational.rest_auth import rest_auth
 from ...utils.responses import tool_error, tool_success
 from .query import run_cluster_query, run_sql_plus_plus_query
 
@@ -261,8 +262,7 @@ def list_indexes(
         )
         raw_indexes = fetch_indexes_from_rest_api(
             settings["connection_string"],
-            settings["username"],
-            settings["password"],
+            rest_auth(ctx, settings),
             bucket_name=bucket_name,
             scope_name=scope_name,
             collection_name=collection_name,
@@ -336,8 +336,7 @@ def get_index_stats(
         per_node, not_hosted, failures = fetch_index_stats_from_rest_api(
             get_cluster_connection(ctx),
             settings["connection_string"],
-            settings["username"],
-            settings["password"],
+            rest_auth(ctx, settings),
             bucket_name=bucket_name,
             scope_name=scope_name,
             collection_name=collection_name,

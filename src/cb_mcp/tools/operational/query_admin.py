@@ -23,6 +23,7 @@ from ...utils.operational.connection_string import (
 )
 from ...utils.operational.context import get_cluster_connection
 from ...utils.operational.index_utils import resolve_query_endpoints
+from ...utils.operational.rest_auth import rest_auth
 from ...utils.responses import tool_error, tool_success
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.query_admin")
@@ -83,7 +84,7 @@ def get_cluster_query_vitals(ctx: Context, timeout: int = 30) -> dict[str, Any]:
                 try:
                     response = client.get(
                         f"{protocol}://{endpoint}/admin/vitals",
-                        auth=(settings["username"], settings["password"]),
+                        **rest_auth(ctx, settings),
                     )
                     response.raise_for_status()
                     vitals[endpoint] = response.json()
@@ -175,7 +176,7 @@ def get_active_queries(ctx: Context, timeout: int = 30) -> dict[str, Any]:
                 try:
                     response = client.get(
                         f"{protocol}://{endpoint}/admin/active_requests",
-                        auth=(settings["username"], settings["password"]),
+                        **rest_auth(ctx, settings),
                     )
                     response.raise_for_status()
                     items = response.json()
@@ -278,7 +279,7 @@ def delete_active_query(
                 try:
                     response = client.delete(
                         f"{protocol}://{endpoint}/admin/active_requests/{encoded_id}",
-                        auth=(settings["username"], settings["password"]),
+                        **rest_auth(ctx, settings),
                     )
                     nodes.append(
                         {

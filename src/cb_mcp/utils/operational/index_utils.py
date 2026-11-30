@@ -6,6 +6,7 @@ This module contains helper functions for working with Couchbase indexes.
 
 import json
 import logging
+from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 from urllib.parse import quote
@@ -289,8 +290,7 @@ def _build_query_params(
 
 def fetch_indexes_from_rest_api(
     connection_string: str,
-    username: str,
-    password: str,
+    auth_kwargs: Mapping[str, Any],
     bucket_name: str | None = None,
     scope_name: str | None = None,
     collection_name: str | None = None,
@@ -305,8 +305,8 @@ def fetch_indexes_from_rest_api(
 
     Args:
         connection_string: Couchbase connection string (may contain multiple hosts)
-        username: Username for authentication
-        password: Password for authentication
+        auth_kwargs: httpx keyword arguments that authenticate the call,
+            from ``cb_mcp.utils.operational.rest_auth``
         bucket_name: Optional bucket name to filter indexes
         scope_name: Optional scope name to filter indexes
         collection_name: Optional collection name to filter indexes
@@ -351,7 +351,7 @@ def fetch_indexes_from_rest_api(
                 response = client.get(
                     url,
                     params=params,
-                    auth=(username, password),
+                    **auth_kwargs,
                 )
 
                 response.raise_for_status()
@@ -628,8 +628,7 @@ def _parse_index_nodes(
 def discover_index_nodes(
     cluster: Any,
     connection_string: str,
-    username: str,
-    password: str,
+    auth_kwargs: Mapping[str, Any],
     ca_cert_path: str | None = None,
     timeout: int = 30,
 ) -> list[dict[str, Any]]:
@@ -662,7 +661,7 @@ def discover_index_nodes(
             url = f"{scheme}://{endpoint}/pools/default/nodeServices"
             try:
                 logger.info(f"Discovering index nodes from: {url}")
-                response = client.get(url, auth=(username, password))
+                response = client.get(url, **auth_kwargs)
                 response.raise_for_status()
                 # Whichever address answered tells us which network this client
                 # is on, and so which of each node's addresses to try first.
@@ -685,8 +684,7 @@ def discover_index_nodes(
 def fetch_index_stats_from_rest_api(
     cluster: Any,
     connection_string: str,
-    username: str,
-    password: str,
+    auth_kwargs: Mapping[str, Any],
     bucket_name: str | None = None,
     scope_name: str | None = None,
     collection_name: str | None = None,
@@ -716,7 +714,7 @@ def fetch_index_stats_from_rest_api(
             if every node reported the keyspace or index as absent.
     """
     nodes = discover_index_nodes(
-        cluster, connection_string, username, password, ca_cert_path, timeout
+        cluster, connection_string, auth_kwargs, ca_cert_path, timeout
     )
     if not nodes:
         raise RuntimeError(
@@ -740,7 +738,7 @@ def fetch_index_stats_from_rest_api(
                 url = f"{base_url}{path}"
                 try:
                     logger.info(f"Fetching index stats from: {url}")
-                    response = client.get(url, params=params, auth=(username, password))
+                    response = client.get(url, params=params, **auth_kwargs)
                     if response.status_code == httpx.codes.NOT_FOUND:
                         # The server answered: it does not hold this keyspace or
                         # index. That is a definitive reply, not a transport

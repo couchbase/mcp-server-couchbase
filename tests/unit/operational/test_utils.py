@@ -1608,8 +1608,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             result = fetch_indexes_from_rest_api(
                 "couchbase://host1",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         assert result == indexes
@@ -1627,8 +1626,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             fetch_indexes_from_rest_api(
                 "couchbases://host1",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         called_url = mock_client.get.call_args[0][0]
@@ -1643,8 +1641,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             fetch_indexes_from_rest_api(
                 "couchbase://host1",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
                 bucket_name="b",
                 scope_name="s",
                 collection_name="c",
@@ -1668,8 +1665,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             fetch_indexes_from_rest_api(
                 "couchbase://host1",
-                "admin",
-                "secret",
+                {"auth": ("admin", "secret")},
             )
 
         assert mock_client.get.call_args[1]["auth"] == ("admin", "secret")
@@ -1684,8 +1680,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             result = fetch_indexes_from_rest_api(
                 "couchbase://host1,host2",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         assert len(result) == 1
@@ -1704,8 +1699,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch, pytest.raises(RuntimeError, match=r"host1.*host2"):
             fetch_indexes_from_rest_api(
                 "couchbase://host1,host2",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
     def test_unexpected_exception_continues_to_next_host(self) -> None:
@@ -1719,8 +1713,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             result = fetch_indexes_from_rest_api(
                 "couchbase://host1,host2",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         assert result == []
@@ -1740,8 +1733,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             result = fetch_indexes_from_rest_api(
                 "couchbase://host1,host2",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         assert result == []
