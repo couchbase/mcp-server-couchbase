@@ -5,11 +5,13 @@ from typing import Any
 
 from couchbase.durability import ServerDurability
 from couchbase.exceptions import (
+    CasMismatchException,
     DurabilityImpossibleException,
     DurabilitySyncWriteAmbiguousException,
 )
 
 from ...utils.responses import tool_error
+from .cas_utils import cas_error, result_cas, with_cas  # noqa: F401
 from .constants import DURABILITY_LEVELS
 
 
@@ -29,6 +31,8 @@ def kv_error(error: Exception) -> dict[str, Any]:
     the durability level, re-read to see whether an ambiguous write committed)
     instead of retrying blindly.
     """
+    if isinstance(error, CasMismatchException):
+        return cas_error(error)
     code = getattr(error, "code", None)
     if not isinstance(code, str):
         if isinstance(error, DurabilityImpossibleException):
@@ -38,25 +42,6 @@ def kv_error(error: Exception) -> dict[str, Any]:
         else:
             code = None
     return tool_error(error, code=code) if code else tool_error(error)
-
-
-def result_cas(result: Any) -> str | None:
-    """Return a mutation or read result's CAS as a decimal string, or None.
-
-    CAS is an unsigned 64-bit value, so it is returned as a string: above 2**53
-    a JSON number round trip alters it. A CAS of 0 means the server supplied
-    none, and is reported as None so callers omit the key.
-    """
-    cas = getattr(result, "cas", 0)
-    return str(cas) if cas else None
-
-
-def with_cas(response: dict[str, Any], result: Any) -> dict[str, Any]:
-    """Add ``cas`` to a response when the result carries one."""
-    cas = result_cas(result)
-    if cas is not None:
-        response["cas"] = cas
-    return response
 
 
 def sdk_kv_options(
