@@ -131,6 +131,7 @@ CLUSTER_CREDENTIALS = CredentialProfile(
         "username",
         "password",
         "ca_cert_path",
+        "strict_cert_validation",
         "client_cert_path",
         "client_key_path",
     ),

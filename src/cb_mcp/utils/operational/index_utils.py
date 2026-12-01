@@ -299,6 +299,7 @@ def fetch_indexes_from_rest_api(
     timeout: int = 30,
     client_cert_path: str | None = None,
     client_key_path: str | None = None,
+    strict_cert_validation: bool = False,
 ) -> list[dict[str, Any]]:
     """Fetch indexes from Couchbase Index Service REST API.
 
@@ -319,6 +320,8 @@ def fetch_indexes_from_rest_api(
         client_cert_path: Optional client certificate (mTLS); with
                      client_key_path it is used instead of username/password.
         client_key_path: Optional private key for the client certificate.
+        strict_cert_validation: Enforce strict X.509 validation of the server
+                     certificate (see ``rest_client_auth``).
 
     Returns:
         List of index status dictionaries containing name, definition, and other metadata
@@ -347,6 +350,7 @@ def fetch_indexes_from_rest_api(
             "username": username,
             "password": password,
             "ca_cert_path": ca_cert_path,
+            "strict_cert_validation": strict_cert_validation,
             "client_cert_path": client_cert_path,
             "client_key_path": client_key_path,
         }
@@ -648,6 +652,7 @@ def discover_index_nodes(
     timeout: int = 30,
     client_cert_path: str | None = None,
     client_key_path: str | None = None,
+    strict_cert_validation: bool = False,
 ) -> list[dict[str, Any]]:
     """List the cluster's index-service nodes via ``/pools/default/nodeServices``.
 
@@ -676,6 +681,7 @@ def discover_index_nodes(
             "username": username,
             "password": password,
             "ca_cert_path": ca_cert_path,
+            "strict_cert_validation": strict_cert_validation,
             "client_cert_path": client_cert_path,
             "client_key_path": client_key_path,
         }
@@ -721,6 +727,7 @@ def fetch_index_stats_from_rest_api(
     timeout: int = 30,
     client_cert_path: str | None = None,
     client_key_path: str | None = None,
+    strict_cert_validation: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], list[str], list[dict[str, str]]]:
     """Fetch per-index statistics from every index node in the cluster.
 
@@ -751,6 +758,7 @@ def fetch_index_stats_from_rest_api(
         timeout,
         client_cert_path=client_cert_path,
         client_key_path=client_key_path,
+        strict_cert_validation=strict_cert_validation,
     )
     if not nodes:
         raise RuntimeError(
@@ -767,6 +775,7 @@ def fetch_index_stats_from_rest_api(
             "username": username,
             "password": password,
             "ca_cert_path": ca_cert_path,
+            "strict_cert_validation": strict_cert_validation,
             "client_cert_path": client_cert_path,
             "client_key_path": client_key_path,
         }

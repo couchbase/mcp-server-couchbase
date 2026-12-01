@@ -269,6 +269,7 @@ def list_indexes(
             collection_name=collection_name,
             index_name=index_name,
             ca_cert_path=settings.get("ca_cert_path"),
+            strict_cert_validation=bool(settings.get("strict_cert_validation")),
             client_cert_path=settings.get("client_cert_path"),
             client_key_path=settings.get("client_key_path"),
         )
@@ -347,6 +348,7 @@ def get_index_stats(
             index_name=index_name,
             skip_empty=skip_empty,
             ca_cert_path=settings.get("ca_cert_path"),
+            strict_cert_validation=bool(settings.get("strict_cert_validation")),
             client_cert_path=settings.get("client_cert_path"),
             client_key_path=settings.get("client_key_path"),
         )
