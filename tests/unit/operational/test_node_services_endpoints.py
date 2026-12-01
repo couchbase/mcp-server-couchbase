@@ -292,8 +292,11 @@ class TestIterServiceEndpoints:
         """A cluster with management elsewhere is not supported: the call fails
         with the reason."""
         fake = _FakeHttpx({self.BOOTSTRAP: httpx.ConnectError("refused")})
-        with patch.object(index_utils.httpx, "Client", fake), pytest.raises(
-            RuntimeError, match=r"Could not get nodeServices from cb1.*refused"
+        with (
+            patch.object(index_utils.httpx, "Client", fake),
+            pytest.raises(
+                RuntimeError, match=r"Could not get nodeServices from cb1.*refused"
+            ),
         ):
             next(_iterate(cluster))
         assert fake.requested == [self.BOOTSTRAP]

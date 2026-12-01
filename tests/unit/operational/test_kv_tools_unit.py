@@ -501,8 +501,12 @@ class TestSubDocumentMutateIn:
         must be logged and returned, not raised, and mutate_in called exactly once
         (no partial-success retry logic)."""
         ctx, cluster, collection = _make_ctx_with_collection()
+        # ``_get_base`` is what the SDK's exception ``__repr__`` calls on its
+        # context (couchbase >= 4.7); the real context returns its base error info.
         error_context = SimpleNamespace(
-            first_error_index=1, first_error_path="missing.path"
+            first_error_index=1,
+            first_error_path="missing.path",
+            _get_base=lambda: None,
         )
         sdk_error = PathNotFoundException("Path could not be found.")
         sdk_error._context = error_context

@@ -22,6 +22,10 @@ dependencies = [
     "reo-census==0.2.0",
     # Fuzzy matching for discover_tool_input_values.
     "rapidfuzz>=3.13.0,<4.0.0",
+    # Imported directly by the REST-based tools (src/cb_mcp/tools/operational,
+    # src/cb_mcp/utils/operational), so declared rather than relied on through
+    # fastmcp (4.x no longer depends on it).
+    "httpx>=0.29.0,<1.0.0",
     "couchbase-operational-insights>=1.0.0,<2.0.0",
     "openai>=3.0.0,<4.0.0",
     # Imported directly by the --workers supervisor (src/mcp_server.py), so
@@ -48,11 +52,15 @@ couchbase-mcp-server = "mcp_server:main"
 # Development dependencies
 [project.optional-dependencies]
 dev = [
-    "ruff==0.16.0",
-    "pre-commit==4.6.1",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "ruff==0.17.6",
+    "pre-commit==4.7.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-cov>=7.0.0",
+    # Imported directly by tests/unit/operational/test_connection_string.py to
+    # build a throwaway CA and server certificate. Declared rather than relied
+    # on through authlib/pyjwt, which pull it in for unrelated reasons.
+    "cryptography>=42.0.0,<51.0.0",
 ]
 # Only needed for run_vector_query / run_vector_search with
 # CB_MCP_EMBEDDING_MODEL_PROVIDER=bedrock — openai/capella/voyage use the openai SDK (a
