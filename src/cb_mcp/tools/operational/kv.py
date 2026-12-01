@@ -16,16 +16,26 @@ from typing import Any
 import couchbase.subdocument as subdoc
 from couchbase.exceptions import CouchbaseException
 from couchbase.options import MutateInOptions, RemoveOptions, ReplaceOptions
+from couchbase.subdocument import StoreSemantics
 from fastmcp import Context
 
 from ...servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
-from ...utils.operational.cas_utils import cas_error, cas_options
+from ...utils.operational.cas_utils import cas_error, cas_options, parse_cas
 from ...utils.operational.cas_utils import with_cas as add_cas
 from ...utils.operational.connection import connect_to_bucket, format_keyspace
 from ...utils.operational.context import get_cluster_connection
 from ...utils.responses import tool_error, tool_success
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.kv")
+
+# Store semantics accepted by mutate_subdocument, mapped to the SDK enum.
+# Exposed as strings because MCP tool parameters are JSON-typed and
+# LLM-generated; the mapping doubles as input validation.
+STORE_SEMANTICS: dict[str, StoreSemantics] = {
+    "REPLACE": StoreSemantics.REPLACE,
+    "UPSERT": StoreSemantics.UPSERT,
+    "INSERT": StoreSemantics.INSERT,
+}
 
 
 def get_document_by_id(
@@ -390,6 +400,46 @@ def _mutate_in_response(
     return response
 
 
+def _mutation_options(
+    cas: str | None, store_semantics: str | None
+) -> MutateInOptions | None:
+    """Build MutateInOptions for a sub-document mutation, or None if nothing is set.
+
+    Returning None when neither a CAS nor store semantics is requested keeps the
+    call path identical to the one used before these parameters existed, so the
+    default behaviour (fail if the document is missing, no revision guard) is
+    untouched.
+
+    A CAS names the revision of an EXISTING document, and store_semantics "INSERT"
+    creates the document and fails if one is already there, so the two cannot be
+    combined: there is no existing revision to compare against. That is rejected
+    here, before anything reaches the cluster. A CAS with the default semantics or
+    with "UPSERT" is allowed (with "UPSERT" the guard applies when the document
+    exists).
+    """
+    semantics = None
+    if store_semantics is not None:
+        semantics = STORE_SEMANTICS.get(store_semantics)
+        if semantics is None:
+            raise ValueError(
+                f"store_semantics must be one of {sorted(STORE_SEMANTICS)}; "
+                f"got {store_semantics!r}"
+            )
+        if cas is not None and semantics == StoreSemantics.INSERT:
+            raise ValueError(
+                'cas cannot be combined with store_semantics "INSERT": INSERT '
+                "creates the document, so there is no existing revision to compare "
+                'the cas against. Omit cas, or use store_semantics "UPSERT" or the '
+                "default."
+            )
+    kwargs: dict[str, Any] = {}
+    if cas is not None:
+        kwargs["cas"] = parse_cas(cas)
+    if semantics is not None:
+        kwargs["store_semantics"] = semantics
+    return MutateInOptions(**kwargs) if kwargs else None
+
+
 def mutate_subdocument(
     ctx: Context,
     bucket_name: str,
@@ -407,10 +457,12 @@ def mutate_subdocument(
     counter_specs: list[dict[str, Any]] | None = None,
     create_parents: bool = False,
     cas: str | None = None,
+    store_semantics: str | None = None,
 ) -> dict[str, Any]:
     """Modify parts of an EXISTING document without rewriting the whole thing, using
-    Couchbase sub-document mutation operations. The document must already exist — use
-    upsert_document_by_id first if it doesn't.
+    Couchbase sub-document mutation operations. By default the document must already
+    exist — either call upsert_document_by_id first, or pass store_semantics="UPSERT"
+    to have this call create it.
 
     Use this instead of upsert_document_by_id/replace_document_by_id when you only need to
     change, add, or remove a few fields — AND you already know the exact field path(s) to
@@ -452,6 +504,19 @@ def mutate_subdocument(
     lookup_subdocument(with_cas=True). If the document changed since that read,
     the whole call FAILS with code "cas_mismatch" and nothing is applied: re-read,
     recompute and retry with the new cas. Omit it to mutate unconditionally.
+    cas cannot be combined with store_semantics "INSERT" (there is no existing revision
+    to compare against); that call is rejected before it reaches the cluster.
+
+    store_semantics controls what happens when the DOCUMENT does not exist. Note the
+    distinction from create_parents: that one is about missing paths INSIDE a document,
+    this one is about the document itself.
+    - "REPLACE" (the default, and the previous behaviour): fail if the document is missing.
+    - "UPSERT": create the document if it is missing, then apply the mutations. This turns
+      the common "set this field, creating the record if needed" pattern into one call
+      instead of a get, a branch and a write.
+    - "INSERT": create the document, failing if it already exists.
+    With "UPSERT" or "INSERT" against a document that did not exist, replace_specs and
+    remove_paths have nothing to act on and will fail — use upsert_specs instead.
 
     At least one spec must be provided. As a rule of thumb, keep the combined number of
     specs across all categories to 16 or fewer — Couchbase limits subdocument operations
@@ -555,7 +620,7 @@ def mutate_subdocument(
         return {"error": error}
 
     try:
-        options = cas_options(MutateInOptions, cas)
+        options = _mutation_options(cas, store_semantics)
     except ValueError as e:
         logger.warning(f"Invalid sub-document mutation options for {keyspace}: {e}")
         return {"error": str(e)}
