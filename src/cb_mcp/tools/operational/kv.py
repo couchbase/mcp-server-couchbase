@@ -7,22 +7,46 @@ This module contains tools for document operations by ID:
 - insert: Create a document only if it does NOT exist (fails if exists)
 - replace: Update a document only if it exists (fails if missing)
 - delete: Remove a document
+- exists: Check whether a document is present without fetching it
+- touch / get and touch: Set a document's expiry, optionally reading it too
 """
 
 import json
 import logging
+from datetime import timedelta
 from typing import Any
 
 import couchbase.subdocument as subdoc
-from couchbase.exceptions import CouchbaseException
+from couchbase.exceptions import CouchbaseException, DocumentNotFoundException
+from couchbase.options import (
+    GetOptions,
+    InsertOptions,
+    MutateInOptions,
+    RemoveOptions,
+    ReplaceOptions,
+    UpsertOptions,
+)
+from couchbase.subdocument import StoreSemantics
 from fastmcp import Context
 
 from ...servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
+from ...utils.operational.cas_utils import add_cas_option
+from ...utils.operational.cas_utils import with_cas as add_cas
 from ...utils.operational.connection import connect_to_bucket, format_keyspace
 from ...utils.operational.context import get_cluster_connection
+from ...utils.operational.kv_utils import expiry_info, kv_error, sdk_kv_options
 from ...utils.responses import tool_error, tool_success
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.kv")
+
+# Store semantics accepted by mutate_subdocument, mapped to the SDK enum.
+# Exposed as strings because MCP tool parameters are JSON-typed and
+# LLM-generated; the mapping doubles as input validation.
+STORE_SEMANTICS: dict[str, StoreSemantics] = {
+    "REPLACE": StoreSemantics.REPLACE,
+    "UPSERT": StoreSemantics.UPSERT,
+    "INSERT": StoreSemantics.INSERT,
+}
 
 
 def get_document_by_id(
@@ -31,9 +55,27 @@ def get_document_by_id(
     scope_name: str,
     collection_name: str,
     document_id: str,
+    with_expiry: bool = False,
+    with_cas: bool = False,
 ) -> dict[str, Any]:
     """Get a document by its ID from the specified scope and collection.
-    If the document is not found, it will raise an exception."""
+    If the document is not found, it will raise an exception.
+
+    with_expiry: leave False (the default) for a plain read, which returns the
+    document itself. Set it to True to also learn when the document expires: the
+    return value becomes {"content": <document>, "expiry": <expiry>}, where expiry
+    is null if the document never expires, or
+    {"expires_at": "<ISO-8601 UTC time>", "seconds_remaining": <int>}. Use it
+    before deciding whether to extend a TTL with touch_document_by_id.
+
+    with_cas: leave False (the default) when you do not intend to write this
+    document back. Set it to True when you do: the return value then also carries
+    "cas": "<revision>" (a decimal string), and passing that "cas" to
+    replace_document_by_id or delete_document_by_id makes the write fail if
+    anything changed in between, instead of silently discarding the other change.
+    Combined with with_expiry the return value is
+    {"content": ..., "expiry": ..., "cas": ...}; with only with_cas it is
+    {"content": ..., "cas": ...}."""
 
     keyspace = format_keyspace(bucket_name, scope_name, collection_name)
     cluster = get_cluster_connection(ctx)
@@ -41,9 +83,21 @@ def get_document_by_id(
     try:
         logger.debug(f"Getting document from {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
-        result = collection.get(document_id)
-        logger.info(f"Retrieved document from {keyspace}")
-        return result.content_as[dict]
+        if not with_expiry:
+            result = collection.get(document_id)
+            logger.info(f"Retrieved document from {keyspace}")
+            if not with_cas:
+                return result.content_as[dict]
+            # Decimal string: CAS is unsigned 64-bit and would not survive a
+            # JSON number round-trip intact above 2**53.
+            return {"content": result.content_as[dict], "cas": str(result.cas)}
+        result = collection.get(document_id, GetOptions(with_expiry=True))
+        logger.info(f"Retrieved document and expiry from {keyspace}")
+        response = {
+            "content": result.content_as[dict],
+            "expiry": expiry_info(result.expiry_time),
+        }
+        return add_cas(response, result) if with_cas else response
     except Exception as e:
         logger.error(f"Error getting document from {keyspace}: {e}", exc_info=True)
         raise
@@ -56,6 +110,9 @@ def upsert_document_by_id(
     collection_name: str,
     document_id: str,
     document_content: dict[str, Any],
+    durability: str | None = None,
+    expiry_seconds: int | None = None,
+    preserve_expiry: bool = False,
 ) -> dict[str, Any]:
     """Insert or update a document by its ID.
 
@@ -64,20 +121,55 @@ def upsert_document_by_id(
 
     DO NOT use this as a fallback when insert_document_by_id or replace_document_by_id fails.
 
-    Returns {"success": True} on success, or {"success": False, "error": "..."} on
-    failure with the reason (e.g. permission denied, network error, invalid content)."""
+    durability: how durable the write must be before the tool reports success:
+    "NONE" acknowledges from the active node's memory only, "MAJORITY" waits
+    for a majority of replicas to hold it in memory,
+    "MAJORITY_AND_PERSIST_TO_ACTIVE" adds a write to disk on the active node,
+    and "PERSIST_TO_MAJORITY" waits for a disk write on a majority of nodes.
+    Stronger levels cost latency and FAIL outright if the cluster has too few
+    replicas to satisfy them. Omit this parameter for the cluster's own
+    default; passing "NONE" explicitly requests no durability.
+
+    expiry_seconds: time-to-live in seconds, after which the document is
+    deleted automatically. 0 means no expiry. IMPORTANT: this is a
+    full-document write, which resets the document's expiry either way -
+    omitting this parameter clears any TTL the document already had, it does
+    not preserve it. Pass the intended TTL on every write to a document that
+    should keep expiring.
+
+    preserve_expiry: if True, keeps the document's existing TTL through this
+    write instead of clearing it. Use it to update content without disturbing
+    an expiry set earlier. Cannot be combined with expiry_seconds (the call is
+    rejected with code invalid_expiry).
+
+    Returns {"success": True, "cas": "<token>"} on success (cas is the document's new
+    revision as a decimal string, when the server returns one), or
+    {"success": False, "error": "...", "code": "..."} on
+    failure with the reason (e.g. permission denied, network error, invalid content,
+    durability not satisfiable by this cluster)."""
     keyspace = format_keyspace(bucket_name, scope_name, collection_name)
+    try:
+        options = sdk_kv_options(
+            UpsertOptions, durability, expiry_seconds, preserve_expiry
+        )
+    except ValueError as e:
+        logger.warning(f"Invalid upsert options for {keyspace}: {e}")
+        return kv_error(e)
+
     cluster = get_cluster_connection(ctx)
     bucket = connect_to_bucket(cluster, bucket_name)
     try:
         logger.debug(f"Upserting document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
-        collection.upsert(document_id, document_content)
+        if options is None:
+            result = collection.upsert(document_id, document_content)
+        else:
+            result = collection.upsert(document_id, document_content, options)
         logger.info(f"Successfully upserted document in {keyspace}")
-        return tool_success()
+        return add_cas(tool_success(), result)
     except Exception as e:
         logger.error(f"Error upserting document in {keyspace}: {e}", exc_info=True)
-        return tool_error(e)
+        return kv_error(e)
 
 
 def delete_document_by_id(
@@ -86,22 +178,243 @@ def delete_document_by_id(
     scope_name: str,
     collection_name: str,
     document_id: str,
+    durability: str | None = None,
+    cas: str | None = None,
 ) -> dict[str, Any]:
     """Delete a document by its ID.
 
-    Returns {"success": True} on success, or {"success": False, "error": "..."} on
-    failure with the reason (e.g. document not found, permission denied, network error)."""
+    durability: how durable the write must be before the tool reports success:
+    "NONE" acknowledges from the active node's memory only, "MAJORITY" waits
+    for a majority of replicas to hold it in memory,
+    "MAJORITY_AND_PERSIST_TO_ACTIVE" adds a write to disk on the active node,
+    and "PERSIST_TO_MAJORITY" waits for a disk write on a majority of nodes.
+    Stronger levels cost latency and FAIL outright if the cluster has too few
+    replicas to satisfy them. Omit this parameter for the cluster's own
+    default; passing "NONE" explicitly requests no durability.
+
+    cas: the exact document revision this operation is allowed to act on, as
+    the decimal string returned by get_document_by_id(with_cas=True). If the
+    document has changed since that read, the operation FAILS with code
+    "cas_mismatch" instead of overwriting the newer revision. Use this for any
+    read-modify-write: read with with_cas=True, decide what to change, then write
+    back with the cas you were given. Omit it to act unconditionally. If it
+    fails with "cas_mismatch", re-read the document, recompute the change and
+    retry with the new cas - do not retry with the same cas or fall back to an
+    unconditional write.
+    Use cas whenever the decision to delete was based on document content you read
+    earlier.
+
+    Returns {"success": True, "cas": "<token>"} on success (cas is the document's new
+    revision as a decimal string, when the server returns one), or
+    {"success": False, "error": "...", "code": "..."} on
+    failure with the reason (e.g. document not found, permission denied, network error,
+    durability not satisfiable by this cluster, or code "cas_mismatch" when the
+    document changed since the cas you supplied)."""
     keyspace = format_keyspace(bucket_name, scope_name, collection_name)
+    try:
+        options = add_cas_option(
+            sdk_kv_options(RemoveOptions, durability), RemoveOptions, cas
+        )
+    except ValueError as e:
+        logger.warning(f"Invalid delete options for {keyspace}: {e}")
+        return kv_error(e)
+
     cluster = get_cluster_connection(ctx)
     bucket = connect_to_bucket(cluster, bucket_name)
     try:
         logger.debug(f"Deleting document from {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
-        collection.remove(document_id)
+        if options is None:
+            result = collection.remove(document_id)
+        else:
+            result = collection.remove(document_id, options)
         logger.info(f"Successfully deleted document from {keyspace}")
-        return tool_success()
+        return add_cas(tool_success(), result)
     except Exception as e:
         logger.error(f"Error deleting document from {keyspace}: {e}", exc_info=True)
+        return kv_error(e)
+
+
+INVALID_EXPIRY_CODE = "invalid_expiry"
+
+
+def _expiry_timedelta(expiry_seconds: int) -> timedelta:
+    """Validate an expiry and convert it to the timedelta the SDK expects.
+
+    Raises ValueError for a negative value so the calling tool can report an
+    actionable message rather than handing an invalid expiry to the SDK.
+    """
+    if expiry_seconds < 0:
+        raise ValueError(
+            f"expiry_seconds must be zero or positive; got {expiry_seconds}"
+        )
+    # Couchbase treats an expiry of 0 as "no expiry", which is also how the SDK
+    # interprets a zero timedelta, so 0 clears an existing TTL.
+    return timedelta(seconds=expiry_seconds)
+
+
+def _cas_string(result: Any) -> str | None:
+    """Return an SDK result's CAS as a decimal string, or None when it has none.
+
+    CAS is an unsigned 64-bit value. Above 2**53 a JSON number round trip alters
+    it, so it is returned as a decimal string. A CAS of 0 means the server
+    supplied none (for example, exists() on a missing document), and it is
+    reported as None so callers leave the key out rather than emit a meaningless 0.
+    """
+    cas = getattr(result, "cas", 0)
+    return str(cas) if cas else None
+
+
+def document_exists_by_id(
+    ctx: Context,
+    bucket_name: str,
+    scope_name: str,
+    collection_name: str,
+    document_id: str,
+) -> dict[str, Any]:
+    """Check whether a document exists, without fetching its content.
+
+    Use this instead of get_document_by_id when you only need to know whether a
+    key is present. It does not transfer the document body, and a missing
+    document is a normal answer rather than an error, so it is the right tool
+    for "does this record already exist" checks before an insert.
+
+    Returns {"exists": true, "cas": "<token>"} when the document exists, or
+    {"exists": false} when it does not. "cas" is the document's current CAS as a
+    decimal string and is only present when the server returns one; it is the
+    same value get_document_by_id would report, so it can guard a later write. On
+    a connection or server failure, returns {"success": false, "error": "..."}
+    instead: a false "exists" always means the server answered and the document
+    is absent, never that the call failed.
+    """
+    keyspace = format_keyspace(bucket_name, scope_name, collection_name)
+    cluster = get_cluster_connection(ctx)
+    bucket = connect_to_bucket(cluster, bucket_name)
+    try:
+        logger.debug(f"Checking existence of document in {keyspace}")
+        collection = bucket.scope(scope_name).collection(collection_name)
+        result = collection.exists(document_id)
+        logger.info(f"Checked existence of document in {keyspace}")
+        response: dict[str, Any] = {"exists": bool(result.exists)}
+        cas = _cas_string(result)
+        if cas is not None:
+            response["cas"] = cas
+        return response
+    except Exception as e:
+        logger.error(
+            f"Error checking document existence in {keyspace}: {e}", exc_info=True
+        )
+        return tool_error(e)
+
+
+def touch_document_by_id(
+    ctx: Context,
+    bucket_name: str,
+    scope_name: str,
+    collection_name: str,
+    document_id: str,
+    expiry_seconds: int,
+) -> dict[str, Any]:
+    """Set or clear a document's expiry (TTL) without rewriting its content.
+
+    expiry_seconds: seconds from now until the document expires and is removed
+    by the server. Must be zero or positive. 0 clears an existing expiry so the
+    document is kept indefinitely.
+
+    Use this to extend the life of a document an agent is still working with, or
+    to schedule cleanup of working state without having to write the document
+    again. A full-document write is the alternative, and it costs a round trip
+    carrying the whole body.
+
+    Expiry is applied lazily: an expired document may still occupy storage until
+    the server reclaims it, but it stops being readable.
+
+    Returns {"success": True, "cas": "<token>"} on success. "cas" is the
+    document's new CAS as a decimal string (touching changes the revision) and is
+    only present when the server returns one. On failure returns
+    {"success": False, "error": "..."} with the reason (e.g. document not found,
+    permission denied). A negative expiry_seconds also carries
+    "code": "invalid_expiry", so the caller knows to fix the argument and not retry.
+    """
+    keyspace = format_keyspace(bucket_name, scope_name, collection_name)
+
+    try:
+        expiry = _expiry_timedelta(expiry_seconds)
+    except ValueError as e:
+        logger.warning(f"Error touching document in {keyspace}: {e}")
+        return tool_error(e, code=INVALID_EXPIRY_CODE)
+
+    cluster = get_cluster_connection(ctx)
+    bucket = connect_to_bucket(cluster, bucket_name)
+    try:
+        logger.debug(f"Touching document in {keyspace}")
+        collection = bucket.scope(scope_name).collection(collection_name)
+        result = collection.touch(document_id, expiry)
+        logger.info(f"Successfully touched document in {keyspace}")
+        response = tool_success()
+        cas = _cas_string(result)
+        if cas is not None:
+            response["cas"] = cas
+        return response
+    except DocumentNotFoundException as e:
+        logger.warning(f"Document not found in {keyspace}: {e}")
+        return tool_error(e)
+    except Exception as e:
+        logger.error(f"Error touching document in {keyspace}: {e}", exc_info=True)
+        return tool_error(e)
+
+
+def get_and_touch_document_by_id(
+    ctx: Context,
+    bucket_name: str,
+    scope_name: str,
+    collection_name: str,
+    document_id: str,
+    expiry_seconds: int,
+) -> dict[str, Any]:
+    """Get a document and set its expiry (TTL) in a single round trip.
+
+    expiry_seconds: seconds from now until the document expires and is removed
+    by the server. Must be zero or positive. 0 clears an existing expiry.
+
+    This is get_document_by_id and touch_document_by_id combined. Prefer it when
+    reading a document is itself the reason to keep it alive a while longer, for
+    example a cached result or a lease an agent is still using, because doing the
+    two separately leaves a window in which the document can expire between them.
+
+    Returns {"content": <document>, "cas": "<token>"}. "cas" is the document's
+    CAS as a decimal string and is only present when the server returns one. On
+    failure returns {"success": false, "error": "..."} with the reason (e.g.
+    document not found, permission denied). A negative expiry_seconds also carries
+    "code": "invalid_expiry", so the caller knows to fix the argument and not retry.
+    """
+    keyspace = format_keyspace(bucket_name, scope_name, collection_name)
+
+    try:
+        expiry = _expiry_timedelta(expiry_seconds)
+    except ValueError as e:
+        logger.warning(f"Error getting and touching document in {keyspace}: {e}")
+        return tool_error(e, code=INVALID_EXPIRY_CODE)
+
+    cluster = get_cluster_connection(ctx)
+    bucket = connect_to_bucket(cluster, bucket_name)
+    try:
+        logger.debug(f"Getting and touching document in {keyspace}")
+        collection = bucket.scope(scope_name).collection(collection_name)
+        result = collection.get_and_touch(document_id, expiry)
+        logger.info(f"Retrieved and touched document in {keyspace}")
+        response = {"content": result.content_as[dict]}
+        cas = _cas_string(result)
+        if cas is not None:
+            response["cas"] = cas
+        return response
+    except DocumentNotFoundException as e:
+        logger.warning(f"Document not found in {keyspace}: {e}")
+        return tool_error(e)
+    except Exception as e:
+        logger.error(
+            f"Error getting and touching document in {keyspace}: {e}", exc_info=True
+        )
         return tool_error(e)
 
 
@@ -112,26 +425,52 @@ def insert_document_by_id(
     collection_name: str,
     document_id: str,
     document_content: dict[str, Any],
+    durability: str | None = None,
+    expiry_seconds: int | None = None,
 ) -> dict[str, Any]:
     """Insert a new document by its ID. This operation will FAIL if the document already exists.
 
     IMPORTANT: If this operation fails, DO NOT automatically try replace or upsert.
     Report the failure to the user. They can choose to 'replace' or 'upsert' if desired.
 
-    Returns {"success": True} on success, or {"success": False, "error": "..."} on
-    failure with the reason (e.g. document already exists, permission denied, network error)."""
+    durability: how durable the write must be before the tool reports success:
+    "NONE" acknowledges from the active node's memory only, "MAJORITY" waits
+    for a majority of replicas to hold it in memory,
+    "MAJORITY_AND_PERSIST_TO_ACTIVE" adds a write to disk on the active node,
+    and "PERSIST_TO_MAJORITY" waits for a disk write on a majority of nodes.
+    Stronger levels cost latency and FAIL outright if the cluster has too few
+    replicas to satisfy them. Omit this parameter for the cluster's own
+    default; passing "NONE" explicitly requests no durability.
+
+    expiry_seconds: time-to-live in seconds, after which the document is
+    deleted automatically. 0 means no expiry.
+
+    Returns {"success": True, "cas": "<token>"} on success (cas is the document's new
+    revision as a decimal string, when the server returns one), or
+    {"success": False, "error": "...", "code": "..."} on
+    failure with the reason (e.g. document already exists, permission denied, network
+    error, durability not satisfiable by this cluster)."""
     keyspace = format_keyspace(bucket_name, scope_name, collection_name)
+    try:
+        options = sdk_kv_options(InsertOptions, durability, expiry_seconds)
+    except ValueError as e:
+        logger.warning(f"Invalid insert options for {keyspace}: {e}")
+        return kv_error(e)
+
     cluster = get_cluster_connection(ctx)
     bucket = connect_to_bucket(cluster, bucket_name)
     try:
         logger.debug(f"Inserting document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
-        collection.insert(document_id, document_content)
+        if options is None:
+            result = collection.insert(document_id, document_content)
+        else:
+            result = collection.insert(document_id, document_content, options)
         logger.info(f"Successfully inserted document in {keyspace}")
-        return tool_success()
+        return add_cas(tool_success(), result)
     except Exception as e:
         logger.error(f"Error inserting document in {keyspace}: {e}", exc_info=True)
-        return tool_error(e)
+        return kv_error(e)
 
 
 def replace_document_by_id(
@@ -141,26 +480,86 @@ def replace_document_by_id(
     collection_name: str,
     document_id: str,
     document_content: dict[str, Any],
+    durability: str | None = None,
+    expiry_seconds: int | None = None,
+    preserve_expiry: bool = False,
+    cas: str | None = None,
 ) -> dict[str, Any]:
     """Replace an existing document by its ID. This operation will FAIL if the document does not exist.
 
     IMPORTANT: If this operation fails, DO NOT automatically try insert or upsert.
     Report the failure to the user. They can choose to 'insert' or 'upsert' if desired.
 
-    Returns {"success": True} on success, or {"success": False, "error": "..."} on
-    failure with the reason (e.g. document does not exist, permission denied, network error)."""
+    durability: how durable the write must be before the tool reports success:
+    "NONE" acknowledges from the active node's memory only, "MAJORITY" waits
+    for a majority of replicas to hold it in memory,
+    "MAJORITY_AND_PERSIST_TO_ACTIVE" adds a write to disk on the active node,
+    and "PERSIST_TO_MAJORITY" waits for a disk write on a majority of nodes.
+    Stronger levels cost latency and FAIL outright if the cluster has too few
+    replicas to satisfy them. Omit this parameter for the cluster's own
+    default; passing "NONE" explicitly requests no durability.
+
+    expiry_seconds: time-to-live in seconds, after which the document is
+    deleted automatically. 0 means no expiry. IMPORTANT: this is a
+    full-document write, which resets the document's expiry either way -
+    omitting this parameter clears any TTL the document already had, it does
+    not preserve it. Pass the intended TTL on every write to a document that
+    should keep expiring.
+
+    preserve_expiry: if True, keeps the document's existing TTL through this
+    write instead of clearing it. Use it to update content without disturbing
+    an expiry set earlier. Cannot be combined with expiry_seconds (the call is
+    rejected with code invalid_expiry).
+
+    cas: the exact document revision this operation is allowed to act on, as
+    the decimal string returned by get_document_by_id(with_cas=True). If the
+    document has changed since that read, the operation FAILS with code
+    "cas_mismatch" instead of overwriting the newer revision. Use this for any
+    read-modify-write: read with with_cas=True, decide what to change, then write
+    back with the cas you were given. Omit it to act unconditionally. If it
+    fails with "cas_mismatch", re-read the document, recompute the change and
+    retry with the new cas - do not retry with the same cas or fall back to an
+    unconditional write.
+
+    Returns {"success": True, "cas": "<token>"} on success (cas is the document's new
+    revision as a decimal string, when the server returns one), or
+    {"success": False, "error": "...", "code": "..."} on
+    failure with the reason (e.g. document does not exist, permission denied, network
+    error, durability not satisfiable by this cluster, or code "cas_mismatch" when the
+    document changed since the cas you supplied)."""
     keyspace = format_keyspace(bucket_name, scope_name, collection_name)
+    try:
+        options = add_cas_option(
+            sdk_kv_options(ReplaceOptions, durability, expiry_seconds, preserve_expiry),
+            ReplaceOptions,
+            cas,
+        )
+    except ValueError as e:
+        logger.warning(f"Invalid replace options for {keyspace}: {e}")
+        return kv_error(e)
+
     cluster = get_cluster_connection(ctx)
     bucket = connect_to_bucket(cluster, bucket_name)
     try:
         logger.debug(f"Replacing document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
-        collection.replace(document_id, document_content)
+        if options is None:
+            result = collection.replace(document_id, document_content)
+        else:
+            result = collection.replace(document_id, document_content, options)
         logger.info(f"Successfully replaced document in {keyspace}")
-        return tool_success()
+        return add_cas(tool_success(), result)
     except Exception as e:
         logger.error(f"Error replacing document in {keyspace}: {e}", exc_info=True)
-        return tool_error(e)
+        return kv_error(e)
+
+
+def _lookup_expiry(result: Any, index: int) -> dict[str, Any] | None:
+    """Read the expiry that lookup_subdocument appended at ``index``."""
+    try:
+        return expiry_info(result.content_as[int](index))
+    except CouchbaseException as e:
+        return {"error": str(e)}
 
 
 def lookup_subdocument(
@@ -172,6 +571,8 @@ def lookup_subdocument(
     get_paths: list[str] | None = None,
     exists_paths: list[str] | None = None,
     count_paths: list[str] | None = None,
+    with_expiry: bool = False,
+    with_cas: bool = False,
 ) -> dict[str, Any]:
     """Look up parts of a document without fetching the whole thing, using Couchbase
     sub-document operations. Use this instead of get_document_by_id when you only need
@@ -185,6 +586,19 @@ def lookup_subdocument(
     that doesn't exist returns a per-path error here rather than the real data, and
     reporting "not found" for a wrong guess is worse than just fetching the whole
     document and reading the right field.
+
+    with_expiry: leave False (the default) for the usual response. Set it to True
+    to also learn when the document expires: the response then also carries
+    "expiry", null if the document never expires, or
+    {"expires_at": "<ISO-8601 UTC time>", "seconds_remaining": <int>}. It is read
+    in the same round trip and counts as one more sub-document operation toward
+    the server's per-call limit.
+
+    with_cas: leave False (the default) for the usual response. Set it to True
+    when you intend to write this document back: the response then also carries
+    "cas": "<revision>", which you can pass to mutate_subdocument,
+    replace_document_by_id or delete_document_by_id so the write fails with code
+    "cas_mismatch" if anything changed in between.
 
     Provide one or more of the following. Each is a list of sub-document paths using
     Couchbase's dot/bracket path syntax (e.g. "address.city", "tags[0]", "tags[-1]" for
@@ -240,6 +654,12 @@ def lookup_subdocument(
         logger.error(f"Error performing sub-document lookup in {keyspace}: {error}")
         return {"error": error}
 
+    expiry_index = len(specs)
+    if with_expiry:
+        # The expiry lives in the $document virtual xattr (epoch seconds, 0 for
+        # none), read alongside the requested paths in the same round trip.
+        specs.append(subdoc.get("$document.exptime", xattr=True))
+
     cluster = get_cluster_connection(ctx)
     bucket = connect_to_bucket(cluster, bucket_name)
 
@@ -266,8 +686,106 @@ def lookup_subdocument(
         except CouchbaseException as e:
             bucket_for_op[path] = {"error": str(e)}
 
+    if with_expiry:
+        response["expiry"] = _lookup_expiry(result, expiry_index)
+    if with_cas:
+        add_cas(response, result)
+
     logger.info(f"Successfully performed sub-document lookup in {keyspace}")
     return response
+
+
+def _mutate_in_response(
+    result: Any,
+    spec_meta: list[tuple[str, str]],
+    keyspace: str,
+) -> dict[str, Any]:
+    """Build the per-category path -> outcome mapping for a committed mutate_in.
+
+    Extracted from mutate_subdocument unchanged. Adding the store_semantics
+    parameter pushed that function past the project's configured branch and
+    statement limits; lifting this block out is what brings it back under them.
+    """
+    response: dict[str, Any] = {}
+    for index, (op, path) in enumerate(spec_meta):
+        bucket_for_op = response.setdefault(op, {})
+        if op != "counter":
+            bucket_for_op[path] = {"success": True}
+            continue
+
+        # The installed SDK constructs MutateInResult without a transcoder
+        # (unlike LookupInResult), which makes content_as always raise for
+        # mutate_in results — fall back to decoding the raw field value.
+        new_value = None
+        for read_new_value in (
+            lambda index=index: result.content_as[int](index),
+            lambda index=index: int(
+                json.loads(result._orig.raw_result["fields"][index]["value"])
+            ),
+        ):
+            try:
+                new_value = read_new_value()
+                break
+            except Exception:  # noqa: S112 (expected fallback attempt, not a swallowed bug)
+                continue
+
+        if new_value is None:
+            logger.warning(
+                f"Counter mutation at '{path}' in {keyspace} committed but "
+                "its new value could not be read from the SDK result."
+            )
+            bucket_for_op[path] = {"success": True}
+            continue
+        bucket_for_op[path] = {"success": True, "value": new_value}
+
+    return response
+
+
+def _mutation_options(
+    durability: str | None,
+    expiry_seconds: int | None,
+    preserve_expiry: bool,
+    cas: str | None,
+    store_semantics: str | None,
+) -> MutateInOptions | None:
+    """Build MutateInOptions for a sub-document mutation, or None if nothing is set.
+
+    Returning None when no option is requested keeps the call path identical to
+    the one used before these parameters existed, so the default behaviour (fail
+    if the document is missing, no revision guard, cluster-default durability) is
+    untouched.
+
+    A CAS names the revision of an EXISTING document, and store_semantics "INSERT"
+    creates the document and fails if one is already there, so the two cannot be
+    combined: there is no existing revision to compare against. That is rejected
+    here, before anything reaches the cluster. A CAS with the default semantics or
+    with "UPSERT" is allowed (with "UPSERT" the guard applies when the document
+    exists).
+    """
+    semantics = None
+    if store_semantics is not None:
+        semantics = STORE_SEMANTICS.get(store_semantics)
+        if semantics is None:
+            raise ValueError(
+                f"store_semantics must be one of {sorted(STORE_SEMANTICS)}; "
+                f"got {store_semantics!r}"
+            )
+        if cas is not None and semantics == StoreSemantics.INSERT:
+            raise ValueError(
+                'cas cannot be combined with store_semantics "INSERT": INSERT '
+                "creates the document, so there is no existing revision to compare "
+                'the cas against. Omit cas, or use store_semantics "UPSERT" or the '
+                "default."
+            )
+    options = add_cas_option(
+        sdk_kv_options(MutateInOptions, durability, expiry_seconds, preserve_expiry),
+        MutateInOptions,
+        cas,
+    )
+    if semantics is not None:
+        options = options if options is not None else MutateInOptions()
+        options["store_semantics"] = semantics
+    return options
 
 
 def mutate_subdocument(
@@ -286,10 +804,16 @@ def mutate_subdocument(
     array_add_unique_specs: list[dict[str, Any]] | None = None,
     counter_specs: list[dict[str, Any]] | None = None,
     create_parents: bool = False,
+    durability: str | None = None,
+    expiry_seconds: int | None = None,
+    preserve_expiry: bool = False,
+    cas: str | None = None,
+    store_semantics: str | None = None,
 ) -> dict[str, Any]:
-    """Modify parts of an EXISTING document without rewriting the whole thing, using
-    Couchbase sub-document mutation operations. The document must already exist — use
-    upsert_document_by_id first if it doesn't.
+    """Modify parts of a document without rewriting the whole thing, using
+    Couchbase sub-document mutation operations. By default the document must already
+    exist — either call upsert_document_by_id first, or pass store_semantics="UPSERT"
+    to have this call create it.
 
     Use this instead of upsert_document_by_id/replace_document_by_id when you only need to
     change, add, or remove a few fields — AND you already know the exact field path(s) to
@@ -326,6 +850,39 @@ def mutate_subdocument(
     always require the full path (for array_insert, the array itself) to already exist.
     The server doesn't support create_parents on array inserts, so it is ignored for them.
 
+    durability: how durable the write must be before the tool reports success:
+    "NONE", "MAJORITY", "MAJORITY_AND_PERSIST_TO_ACTIVE" or "PERSIST_TO_MAJORITY".
+    Stronger levels cost latency and FAIL outright if the cluster has too few
+    replicas to satisfy them. Omit it for the cluster's own default. The level
+    applies to the whole resulting document revision, not to individual paths.
+
+    expiry_seconds: time-to-live in seconds, after which the document is deleted
+    automatically. 0 means no expiry. Omitting it leaves the document's existing
+    TTL unchanged.
+
+    preserve_expiry: if True, keeps the document's existing TTL. A sub-document
+    mutation does not reset expiry on its own, so this matters mainly for callers
+    who want it stated explicitly. Cannot be combined with expiry_seconds.
+
+    cas: the exact document revision this mutation is allowed to act on, as the
+    decimal string returned by get_document_by_id(with_cas=True) or
+    lookup_subdocument(with_cas=True). If the document changed since that read,
+    the whole call FAILS with code "cas_mismatch" and nothing is applied: re-read,
+    recompute and retry with the new cas. Omit it to mutate unconditionally.
+    cas cannot be combined with store_semantics "INSERT" (there is no existing revision
+    to compare against); that call is rejected before it reaches the cluster.
+
+    store_semantics controls what happens when the DOCUMENT does not exist. Note the
+    distinction from create_parents: that one is about missing paths INSIDE a document,
+    this one is about the document itself.
+    - "REPLACE" (the default, and the previous behaviour): fail if the document is missing.
+    - "UPSERT": create the document if it is missing, then apply the mutations. This turns
+      the common "set this field, creating the record if needed" pattern into one call
+      instead of a get, a branch and a write.
+    - "INSERT": create the document, failing if it already exists.
+    With "UPSERT" or "INSERT" against a document that did not exist, replace_specs and
+    remove_paths have nothing to act on and will fail — use upsert_specs instead.
+
     At least one spec must be provided. As a rule of thumb, keep the combined number of
     specs across all categories to 16 or fewer — Couchbase limits subdocument operations
     per call, though the exact limit is server-side and may change. If the server rejects
@@ -338,8 +895,12 @@ def mutate_subdocument(
         "counter": {"<path>": {"success": true, "value": <new value>}},
         ...
     }
+    Also includes "cas": "<token>" (the document's new revision, as a decimal string)
+    when the server returns one.
     On a connection/mutation failure, or an invalid request, returns {"error": "<message>"}
-    instead and no mutations are applied.
+    instead, plus "code" when the failure has a stable name (invalid_durability_level,
+    invalid_expiry, durability_impossible, sync_write_ambiguous, cas_mismatch); no
+    mutations are applied.
     """
     keyspace = format_keyspace(bucket_name, scope_name, collection_name)
 
@@ -424,13 +985,28 @@ def mutate_subdocument(
         logger.warning(f"Error performing sub-document mutation in {keyspace}: {error}")
         return {"error": error}
 
+    try:
+        options = _mutation_options(
+            durability, expiry_seconds, preserve_expiry, cas, store_semantics
+        )
+    except ValueError as e:
+        logger.warning(f"Invalid sub-document mutation options for {keyspace}: {e}")
+        failure = kv_error(e)
+        return {
+            "error": failure["error"],
+            **({"code": failure["code"]} if "code" in failure else {}),
+        }
+
     cluster = get_cluster_connection(ctx)
     bucket = connect_to_bucket(cluster, bucket_name)
 
     try:
         logger.debug(f"Performing sub-document mutation in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
-        result = collection.mutate_in(document_id, specs)
+        if options is None:
+            result = collection.mutate_in(document_id, specs)
+        else:
+            result = collection.mutate_in(document_id, specs, options)
     except Exception as e:
         error_context = getattr(e, "error_context", None)
         failed_index = getattr(error_context, "first_error_index", None)
@@ -441,38 +1017,15 @@ def mutate_subdocument(
             f"Error performing sub-document mutation in {keyspace}: {e}{detail}",
             exc_info=True,
         )
-        return {"error": f"{e}{detail}"}
+        failure = kv_error(e)
+        return {
+            "error": failure["error"]
+            if failure.get("code") == "cas_mismatch"
+            else f"{e}{detail}",
+            **({"code": failure["code"]} if "code" in failure else {}),
+        }
 
-    response: dict[str, Any] = {}
-    for index, (op, path) in enumerate(spec_meta):
-        bucket_for_op = response.setdefault(op, {})
-        if op == "counter":
-            # The installed SDK constructs MutateInResult without a transcoder
-            # (unlike LookupInResult), which makes content_as always raise for
-            # mutate_in results — fall back to decoding the raw field value.
-            new_value = None
-            for read_new_value in (
-                lambda index=index: result.content_as[int](index),
-                lambda index=index: int(
-                    json.loads(result._orig.raw_result["fields"][index]["value"])
-                ),
-            ):
-                try:
-                    new_value = read_new_value()
-                    break
-                except Exception:  # noqa: S112 (expected fallback attempt, not a swallowed bug)
-                    continue
-
-            if new_value is None:
-                logger.warning(
-                    f"Counter mutation at '{path}' in {keyspace} committed but "
-                    "its new value could not be read from the SDK result."
-                )
-                bucket_for_op[path] = {"success": True}
-                continue
-            bucket_for_op[path] = {"success": True, "value": new_value}
-            continue
-        bucket_for_op[path] = {"success": True}
+    response = _mutate_in_response(result, spec_meta, keyspace)
 
     logger.info(f"Successfully performed sub-document mutation in {keyspace}")
-    return response
+    return add_cas(response, result)
