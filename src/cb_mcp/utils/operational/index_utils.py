@@ -4,13 +4,17 @@ Utility functions for index operations.
 This module contains helper functions for working with Couchbase indexes.
 """
 
+import json
 import logging
 from collections.abc import Iterator
+from datetime import timedelta
 from typing import Any
 from urllib.parse import quote
 from weakref import WeakKeyDictionary
 
 import httpx
+from couchbase.diagnostics import ServiceType
+from couchbase.options import PingOptions
 
 from ...servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
 from .connection_string import (
@@ -18,6 +22,7 @@ from .connection_string import (
     rest_client_auth,
 )
 from .constants import (
+    ENDPOINT_PING_TIMEOUT_SECONDS,
     INDEX_REST_PORT_PLAIN,
     INDEX_REST_PORT_TLS,
     MANAGEMENT_REST_PORT_PLAIN,
@@ -488,6 +493,37 @@ _SERVICE_PORT_KEYS = {
 }
 
 
+def _sdk_management_ports(cluster: Any) -> list[int]:
+    """The management ports the SDK reports reaching, in report order, without repeats.
+
+    Only the ports are used. ``ping`` names each node by the IP it reached it on,
+    and an IP fails TLS host-name verification against a certificate issued for
+    DNS names, so the host always comes from the connection string instead. What
+    ``ping`` knows that the connection string does not is the port: the one it
+    carries is a KV port, and a port-mapped or NAT'd cluster serves management
+    somewhere other than the standard 8091/18091.
+    """
+    try:
+        report = json.loads(
+            cluster.ping(
+                PingOptions(
+                    service_types=[ServiceType.Management],
+                    timeout=timedelta(seconds=ENDPOINT_PING_TIMEOUT_SECONDS),
+                )
+            ).as_json()
+        )
+    except Exception as e:
+        logger.warning(f"Could not ask the SDK for its management ports: {e}")
+        return []
+
+    ports: list[int] = []
+    for entry in report.get("services", {}).get("management", []):
+        port = str(entry.get("remote", "")).rpartition(":")[2]
+        if port.isdigit() and int(port) not in ports:
+            ports.append(int(port))
+    return ports
+
+
 def _node_services(
     cluster: Any,
     connection_string: str,
@@ -500,14 +536,17 @@ def _node_services(
     Any node answers for the whole cluster, and the answer names every node with
     its hostname, ports and services. The answer is cached; ``refresh`` asks again.
 
-    Only the connection string's first host is asked, on the standard management
-    port (the port a connection string carries is a KV one, so it cannot be used).
-    A cluster whose management service is elsewhere is therefore not supported:
-    the call fails instead of guessing.
+    Only the connection string's first host is asked, by name, so TLS verification
+    sees the name on the certificate. Its management port is tried in this order,
+    stopping at the first that answers:
+
+    1. The standard port (8091, or 18091 for ``couchbases://``).
+    2. The ports the SDK reports for management, for a cluster that is port-mapped
+       or otherwise serves management elsewhere. Only asked once step 1 has failed.
 
     Raises:
         ValueError: If the connection string names no host.
-        RuntimeError: If that host does not answer.
+        RuntimeError: If that host answers on none of those ports.
     """
     if not refresh and cluster in _node_services_cache:
         return _node_services_cache[cluster]
@@ -516,21 +555,35 @@ def _node_services(
     if not hosts:
         raise ValueError(f"No hosts found in connection_string: {connection_string!r}")
     is_tls = connection_string.lower().startswith("couchbases://")
-    port = MANAGEMENT_REST_PORT_TLS if is_tls else MANAGEMENT_REST_PORT_PLAIN
-    endpoint = f"{_bracket_ipv6(hosts[0])}:{port}"
-    url = f"{'https' if is_tls else 'http'}://{endpoint}/pools/default/nodeServices"
+    scheme = "https" if is_tls else "http"
+    seed = _bracket_ipv6(hosts[0])
 
-    try:
-        with httpx.Client(
-            verify=verify_ssl, timeout=NODE_SERVICES_TIMEOUT_SECONDS
-        ) as client:
-            response = client.get(url, auth=auth)
-            response.raise_for_status()
+    def candidate_ports() -> Iterator[int]:
+        yield MANAGEMENT_REST_PORT_TLS if is_tls else MANAGEMENT_REST_PORT_PLAIN
+        yield from _sdk_management_ports(cluster)
+
+    errors: dict[str, str] = {}  # host:port -> why it did not answer
+    with httpx.Client(
+        verify=verify_ssl, timeout=NODE_SERVICES_TIMEOUT_SECONDS
+    ) as client:
+        for port in candidate_ports():
+            endpoint = f"{seed}:{port}"
+            if endpoint in errors:
+                continue
+            try:
+                response = client.get(
+                    f"{scheme}://{endpoint}/pools/default/nodeServices", auth=auth
+                )
+                response.raise_for_status()
+            except Exception as e:
+                logger.warning(f"Could not get nodeServices from {endpoint}: {e}")
+                errors[endpoint] = str(e)
+                continue
             answer = response.json(), hosts[0]
-    except Exception as e:
-        raise RuntimeError(f"Could not get nodeServices from {endpoint}: {e}") from e
-    _node_services_cache[cluster] = answer
-    return answer
+            _node_services_cache[cluster] = answer
+            return answer
+
+    raise RuntimeError(f"Could not get nodeServices from {', '.join(errors)}: {errors}")
 
 
 def _endpoints_for_service(

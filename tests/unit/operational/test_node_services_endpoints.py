@@ -15,6 +15,7 @@ has its own hostname and its own ports, and cb2/cb3 run different services.
 from __future__ import annotations
 
 import gc
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -175,8 +176,20 @@ class _FakeCluster:
     """Stands in for the SDK ``Cluster``.
 
     A class rather than a ``SimpleNamespace``: the node cache holds clusters
-    weakly, and a namespace cannot be weakly referenced.
+    weakly, and a namespace cannot be weakly referenced. ``ping`` reports the
+    given management ``remote`` addresses, as the SDK does (IP:port).
     """
+
+    def __init__(self, management_remotes=()):
+        self.management_remotes = list(management_remotes)
+        self.pinged = 0
+
+    def ping(self, *args, **kwargs):
+        self.pinged += 1
+        report = {
+            "services": {"management": [{"remote": r} for r in self.management_remotes]}
+        }
+        return SimpleNamespace(as_json=lambda: json.dumps(report))
 
 
 @pytest.fixture
@@ -337,6 +350,76 @@ class TestIterServiceEndpoints:
         del gone
         gc.collect()
         assert len(index_utils._node_services_cache) == 0
+
+    def test_port_mapped_cluster_is_found_through_the_ports_the_sdk_reports(self):
+        """The connection string carries a KV port, so management elsewhere is only
+        known to the SDK. Its port is used, but the host stays the connection
+        string's name, not the IP ``ping`` reports, so TLS verification still sees
+        the name on the certificate."""
+        mapped = "http://cb1.test.local:19191/pools/default/nodeServices"
+        cluster = _FakeCluster(["127.0.0.1:19191", "127.0.0.1:19291"])
+        fake = _FakeHttpx(
+            {self.BOOTSTRAP: httpx.ConnectError("refused"), mapped: NODE_SERVICES}
+        )
+        with patch.object(index_utils.httpx, "Client", fake):
+            endpoints = next(_iterate(cluster))
+        assert fake.requested == [self.BOOTSTRAP, mapped]
+        assert endpoints[0] == "cb1.test.local:8091"
+
+    def test_the_sdk_is_only_asked_once_the_standard_port_has_failed(self):
+        cluster = _FakeCluster(["127.0.0.1:19191"])
+        fake = _FakeHttpx({self.BOOTSTRAP: NODE_SERVICES})
+        with patch.object(index_utils.httpx, "Client", fake):
+            next(_iterate(cluster))
+        assert cluster.pinged == 0
+
+    def test_tls_standard_port_is_not_retried_when_the_sdk_repeats_it(self):
+        standard = "https://cb1.test.local:18091/pools/default/nodeServices"
+        cluster = _FakeCluster(
+            ["127.0.0.1:18091", "[::1]:18191", "bogus", "x:notaport"]
+        )
+        fake = _FakeHttpx(
+            {standard: httpx.ConnectError("refused")}
+            | {
+                "https://cb1.test.local:18191/pools/default/nodeServices": NODE_SERVICES,
+            }
+        )
+        with patch.object(index_utils.httpx, "Client", fake):
+            next(_iterate(cluster, "couchbases://cb1.test.local"))
+        assert fake.requested == [
+            standard,
+            "https://cb1.test.local:18191/pools/default/nodeServices",
+        ]
+
+    def test_every_port_failing_names_each_one_tried(self):
+        cluster = _FakeCluster(["127.0.0.1:19191"])
+        fake = _FakeHttpx(
+            {
+                self.BOOTSTRAP: httpx.ConnectError("refused"),
+                "http://cb1.test.local:19191/pools/default/nodeServices": httpx.ConnectError(
+                    "nope"
+                ),
+            }
+        )
+        with (
+            patch.object(index_utils.httpx, "Client", fake),
+            pytest.raises(RuntimeError) as exc,
+        ):
+            next(_iterate(cluster))
+        assert "cb1.test.local:8091" in str(exc.value)
+        assert "cb1.test.local:19191" in str(exc.value)
+
+    def test_a_failing_sdk_ping_does_not_hide_the_standard_port_failure(self):
+        class BrokenPing(_FakeCluster):
+            def ping(self, *args, **kwargs):
+                raise RuntimeError("sdk down")
+
+        fake = _FakeHttpx({self.BOOTSTRAP: httpx.ConnectError("refused")})
+        with (
+            patch.object(index_utils.httpx, "Client", fake),
+            pytest.raises(RuntimeError, match=r"cb1.test.local:8091.*refused"),
+        ):
+            next(_iterate(BrokenPing()))
 
     def test_failed_refresh_with_nothing_cached_to_try_raises(self, cluster):
         """The service is not on any cached node and the cluster cannot be asked
