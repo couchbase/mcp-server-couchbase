@@ -46,6 +46,13 @@
           "isSecret": false
         },
         {
+          "name": "CB_STRICT_CERT_VALIDATION",
+          "description": "Strict X.509 (RFC 5280) validation of the server certificate for the REST-based tools. Off by default, matching Python before 3.13; set to true once your CA certificates are fully RFC 5280 compliant. The SDK connection is not affected.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
           "name": "CB_CLIENT_CERT_PATH",
           "description": "Couchbase client certificate path. Required for mTLS authentication.",
           "isRequired": false,
@@ -1520,6 +1527,13 @@
           "description": "Couchbase CA certificate path. Required for TLS authentication in non Capella clusters.",
           "isRequired": false,
           "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_STRICT_CERT_VALIDATION",
+          "description": "Strict X.509 (RFC 5280) validation of the server certificate for the REST-based tools. Off by default, matching Python before 3.13; set to true once your CA certificates are fully RFC 5280 compliant. The SDK connection is not affected.",
+          "isRequired": false,
+          "format": "boolean",
           "isSecret": false
         },
         {
