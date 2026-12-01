@@ -151,7 +151,7 @@ git clone https://github.com/couchbase/mcp-server-couchbase.git
 
 ### Operational Connection and Authentication
 
-Use **either** a username and password **or** a client certificate (mTLS). If both are set, the certificate is used.
+Use **either** a username and password **or** a client certificate (mTLS). If both are set, the certificate is used. This applies to every tool, including those that call Couchbase's REST endpoints directly; mTLS needs a `couchbases://` connection string. The certificate must map to a Couchbase user with the roles the tool needs.
 
 | Environment Variable | CLI Argument | Description |
 | --- | --- | --- |
@@ -218,7 +218,7 @@ Write tools (marked ✏️) are **not loaded** while [read-only mode](#read-only
 
 | Tool | Description |
 | --- | --- |
-| `get_document_by_id` | Get a document by ID |
+| `get_document_by_id` | Get a document by ID. Optionally takes `with_cas` to also return the document's revision, for a CAS-guarded write back |
 | `lookup_subdocument` | Read specific paths, existence checks or counts without fetching the whole document |
 | `document_exists_by_id` | Check whether a document exists without fetching its content; returns its CAS when it does |
 | `upsert_document_by_id` ✏️ | Upsert a document by ID |
