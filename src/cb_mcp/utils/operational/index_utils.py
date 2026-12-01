@@ -4,15 +4,13 @@ Utility functions for index operations.
 This module contains helper functions for working with Couchbase indexes.
 """
 
-import json
 import logging
-from datetime import timedelta
+from collections.abc import Iterator
 from typing import Any
 from urllib.parse import quote
+from weakref import WeakKeyDictionary
 
 import httpx
-from couchbase.diagnostics import ServiceType
-from couchbase.options import PingOptions
 
 from ...servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
 from .connection_string import (
@@ -20,13 +18,11 @@ from .connection_string import (
     rest_client_auth,
 )
 from .constants import (
-    ENDPOINT_PING_TIMEOUT_SECONDS,
     INDEX_REST_PORT_PLAIN,
     INDEX_REST_PORT_TLS,
     MANAGEMENT_REST_PORT_PLAIN,
     MANAGEMENT_REST_PORT_TLS,
-    QUERY_REST_PORT_PLAIN,
-    QUERY_REST_PORT_TLS,
+    NODE_SERVICES_TIMEOUT_SECONDS,
 )
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.utils.index_utils")
@@ -471,103 +467,179 @@ def _bracket_ipv6(host: str) -> str:
     return f"[{host}]" if ":" in host and not host.startswith("[") else host
 
 
-def resolve_management_endpoints(cluster: Any, connection_string: str) -> list[str]:
-    """List the cluster's management endpoints as ``host:port``.
-
-    The SDK has bootstrapped, fetched the cluster map and applied any
-    alternate-address mapping, so it knows where management is actually
-    reachable — which the connection string does not: the port it carries is a
-    KV port (the SDK bootstraps over KV), and a port-mapped or NAT'd cluster
-    serves management somewhere other than the default. Falls back to the
-    connection string's hosts on the default port when the SDK reports nothing.
-
-    Uses ``ping`` rather than ``diagnostics``: diagnostics only reports sockets
-    the SDK happens to have open, and a freshly opened cluster has connected to
-    nothing but key-value, so it would report no management endpoint at all.
-    The ping is limited to the management service to keep it cheap, and bounded
-    by ``ENDPOINT_PING_TIMEOUT_SECONDS`` so a node that is down but still in the
-    cluster map cannot hold the call for the SDK's full management timeout.
-    """
-    endpoints: list[str] = []
-    try:
-        report = json.loads(
-            cluster.ping(
-                PingOptions(
-                    service_types=[ServiceType.Management],
-                    timeout=timedelta(seconds=ENDPOINT_PING_TIMEOUT_SECONDS),
-                )
-            ).as_json()
-        )
-        for endpoint in report.get("services", {}).get("management", []):
-            remote = endpoint.get("remote")
-            if remote and remote not in endpoints:
-                endpoints.append(remote)
-    except Exception as e:
-        logger.warning(f"Could not ping the management service: {e}")
-
-    if endpoints:
-        return endpoints
-
-    # Nothing to go on — assume the default port, which is right for an
-    # ordinary deployment even though it cannot cover a remapped one.
-    is_tls = connection_string.lower().startswith("couchbases://")
-    port = MANAGEMENT_REST_PORT_TLS if is_tls else MANAGEMENT_REST_PORT_PLAIN
-    return [
-        f"{_bracket_ipv6(host)}:{port}"
-        for host in extract_hosts_from_connection_string(connection_string)
-    ]
-
-
-def resolve_query_endpoints(cluster: Any, connection_string: str) -> list[str]:
-    """List the cluster's query-service endpoints as ``host:port``.
-
-    The N1QL query service serves both the client query protocol and the
-    ``/admin/*`` endpoints on the same port, so wherever the SDK can reach the
-    query service for a SQL++ request is also where its admin API lives.
-    Mirrors ``resolve_management_endpoints``: uses ``ping`` (cheap, limited to
-    the query service) rather than ``diagnostics`` (which only reports sockets
-    already open, and a freshly opened cluster has none), falling back to the
-    connection string's hosts on the default port when the SDK reports
-    nothing.
-
-    Unlike the management endpoint, every node that comes back here matters:
-    ``/admin/vitals`` and ``/admin/active_requests`` are answered per node, so
-    callers should query every endpoint this returns rather than the first
-    one that works.
-    """
-    endpoints: list[str] = []
-    try:
-        report = json.loads(
-            cluster.ping(
-                PingOptions(
-                    service_types=[ServiceType.Query],
-                    timeout=timedelta(seconds=ENDPOINT_PING_TIMEOUT_SECONDS),
-                )
-            ).as_json()
-        )
-        for endpoint in report.get("services", {}).get("query", []):
-            remote = endpoint.get("remote")
-            if remote and remote not in endpoints:
-                endpoints.append(remote)
-    except Exception as e:
-        logger.warning(f"Could not ping the query service: {e}")
-
-    if endpoints:
-        return endpoints
-
-    # Nothing to go on — assume the default port, which is right for an
-    # ordinary deployment even though it cannot cover a remapped one.
-    is_tls = connection_string.lower().startswith("couchbases://")
-    port = QUERY_REST_PORT_TLS if is_tls else QUERY_REST_PORT_PLAIN
-    return [
-        f"{_bracket_ipv6(host)}:{port}"
-        for host in extract_hosts_from_connection_string(connection_string)
-    ]
-
-
 def _external_addresses(entry: dict[str, Any]) -> dict[str, Any]:
     """Return a node's ``alternateAddresses.external`` block, or an empty dict."""
     return (entry.get("alternateAddresses") or {}).get("external") or {}
+
+
+#: ``nodeServices`` per cluster connection, as ``(payload, host that answered)``.
+#: Filled on first use and replaced only when a REST call to the cached nodes fails.
+#: Keyed by the ``Cluster`` object and held weakly, so an entry lives exactly as
+#: long as its connection: a reconnect starts empty, and two clusters that share a
+#: connection string never share an entry.
+_node_services_cache: WeakKeyDictionary[Any, tuple[dict[str, Any], str]] = (
+    WeakKeyDictionary()
+)
+
+#: ``nodeServices`` port key per service: (plain, TLS).
+_SERVICE_PORT_KEYS = {
+    "management": ("mgmt", "mgmtSSL"),
+    "query": ("n1ql", "n1qlSSL"),
+}
+
+
+def _node_services(
+    cluster: Any,
+    connection_string: str,
+    verify_ssl: Any,
+    auth: Any,
+    refresh: bool = False,
+) -> tuple[dict[str, Any], str]:
+    """The cluster's ``/pools/default/nodeServices`` and the host that answered it.
+
+    Any node answers for the whole cluster, and the answer names every node with
+    its hostname, ports and services. The answer is cached; ``refresh`` asks again.
+
+    Only the connection string's first host is asked, on the standard management
+    port (the port a connection string carries is a KV one, so it cannot be used).
+    A cluster whose management service is elsewhere is therefore not supported:
+    the call fails instead of guessing.
+
+    Raises:
+        ValueError: If the connection string names no host.
+        RuntimeError: If that host does not answer.
+    """
+    if not refresh and cluster in _node_services_cache:
+        return _node_services_cache[cluster]
+
+    hosts = extract_hosts_from_connection_string(connection_string)
+    if not hosts:
+        raise ValueError(f"No hosts found in connection_string: {connection_string!r}")
+    is_tls = connection_string.lower().startswith("couchbases://")
+    port = MANAGEMENT_REST_PORT_TLS if is_tls else MANAGEMENT_REST_PORT_PLAIN
+    endpoint = f"{_bracket_ipv6(hosts[0])}:{port}"
+    url = f"{'https' if is_tls else 'http'}://{endpoint}/pools/default/nodeServices"
+
+    try:
+        with httpx.Client(
+            verify=verify_ssl, timeout=NODE_SERVICES_TIMEOUT_SECONDS
+        ) as client:
+            response = client.get(url, auth=auth)
+            response.raise_for_status()
+            answer = response.json(), hosts[0]
+    except Exception as e:
+        raise RuntimeError(f"Could not get nodeServices from {endpoint}: {e}") from e
+    _node_services_cache[cluster] = answer
+    return answer
+
+
+def _endpoints_for_service(
+    payload: dict[str, Any], reached_host: str, service: str, is_tls: bool
+) -> list[str]:
+    """One ``host:port`` for each node that runs *service*, from a ``nodeServices`` payload.
+
+    A node has an internal address and may have an external (alternate) one.
+    The external one is used when the cluster was reached on an address it
+    advertises externally, as ``_parse_index_nodes`` does. Only one address per
+    node, because the query tools report per node and would count it twice.
+    """
+    port_key = _SERVICE_PORT_KEYS[service][is_tls]
+    nodes = payload.get("nodesExt", [])
+    use_external = reached_host in {
+        _external_addresses(node).get("hostname") for node in nodes
+    }
+
+    endpoints: list[str] = []
+    for node in nodes:
+        internal_port = node.get("services", {}).get(port_key)
+        # A node that only knows its own address reports no hostname; the host
+        # that answered stands in for it.
+        internal_host = node.get("hostname") or reached_host
+        internal = (
+            f"{_bracket_ipv6(internal_host)}:{internal_port}" if internal_port else None
+        )
+
+        external_host = _external_addresses(node).get("hostname")
+        external_port = _external_addresses(node).get("ports", {}).get(port_key)
+        external = (
+            f"{_bracket_ipv6(external_host)}:{external_port}"
+            if external_host and external_port
+            else None
+        )
+
+        address = (external or internal) if use_external else (internal or external)
+        if address:
+            endpoints.append(address)
+    return endpoints
+
+
+def endpoint_attempts(
+    cluster: Any,
+    connection_string: str,
+    service: str,
+    verify_ssl: Any,
+    auth: Any,
+    one_node: bool = False,
+) -> Iterator[list[str]]:
+    """Yield the lists of ``host:port`` to try for *service*, at most twice.
+
+    Wrap a REST call in it. For a call any one node can answer, use ``one_node``,
+    which makes each list a single node (the first that runs *service*)::
+
+        for endpoints in endpoint_attempts(cluster, cs, "management", verify_ssl, auth, one_node=True):
+            host = endpoints[0]
+            ...  # call it; return on success
+        raise RuntimeError(...)
+
+    Without ``one_node`` each list holds every node that runs *service*, for calls
+    that must ask them all (each answers only for itself)::
+
+        for endpoints in endpoint_attempts(cluster, cs, "query", verify_ssl, auth):
+            for endpoint in endpoints:
+                ...  # collect; break once at least one answered
+
+    * 1st list: the nodes in the cached ``nodeServices`` (fetched now on first use).
+    * 2nd list: only produced if the caller comes back for it, which it does when
+      the first attempt failed. The cluster may have changed (a node replaced,
+      renamed or moved to other ports), so ``nodeServices`` is asked again and the
+      new list is yielded if it differs. That is the only retry.
+
+    It yields at least once, so ``endpoints`` can be used after the loop; an empty
+    list means no node runs *service*. The endpoints use the nodes' hostnames, so TLS
+    verification sees the name on the certificate.
+
+    Raises:
+        ValueError: If the connection string names no host.
+        RuntimeError: If ``nodeServices`` cannot be had and there are no cached
+            nodes to try, so there is nothing for the caller to attempt.
+    """
+    is_tls = connection_string.lower().startswith("couchbases://")
+
+    def endpoints_of(payload: dict[str, Any], reached_host: str) -> list[str]:
+        nodes = _endpoints_for_service(payload, reached_host, service, is_tls)
+        return nodes[:1] if one_node else nodes
+
+    first: list[str] = []
+    if cluster in _node_services_cache:
+        first = endpoints_of(*_node_services_cache[cluster])
+        if first:
+            yield first
+
+    # On first use this is the first ask, so what comes back is already fresh.
+    try:
+        payload, reached_host = _node_services(
+            cluster, connection_string, verify_ssl, auth, refresh=True
+        )
+    except Exception as e:
+        if not first:
+            raise
+        # The caller already has failures of its own to report for the nodes it tried.
+        logger.warning(f"Could not refresh the cluster's node list: {e}")
+        return
+
+    second = endpoints_of(payload, reached_host)
+    if second != first or not first:
+        yield second
 
 
 def _parse_index_nodes(
@@ -649,16 +721,16 @@ def discover_index_nodes(
     username: str | None,
     password: str | None,
     ca_cert_path: str | None = None,
-    timeout: int = 30,
     client_cert_path: str | None = None,
     client_key_path: str | None = None,
     strict_cert_validation: bool = False,
+    refresh: bool = False,
 ) -> list[dict[str, Any]]:
-    """List the cluster's index-service nodes via ``/pools/default/nodeServices``.
+    """List the cluster's index-service nodes from the cached ``nodeServices``.
 
-    That endpoint is cluster-wide — any node answers for all of them — and
-    reports each node's real service ports, so the index port is read from the
-    response rather than assumed.
+    ``nodeServices`` reports each node's real service ports, so the index port
+    is read from the response rather than assumed. ``refresh`` asks the
+    cluster again instead of using the cached answer.
 
     Returns:
         One dict per index node with ``node`` (``host:<management port>``, the
@@ -666,15 +738,11 @@ def discover_index_nodes(
         Index Service base URLs, most likely reachable first).
 
     Raises:
-        RuntimeError: If no management endpoint answers.
+        ValueError: If the connection string names no host.
+        RuntimeError: If the connection string's first host does not answer
+            ``nodeServices``.
     """
-    endpoints = resolve_management_endpoints(cluster, connection_string)
-    if not endpoints:
-        raise ValueError(f"No hosts found in connection_string: {connection_string!r}")
-
     is_tls = connection_string.lower().startswith("couchbases://")
-    scheme = "https" if is_tls else "http"
-    index_key = "indexHttps" if is_tls else "indexHttp"
     verify_ssl, auth = rest_client_auth(
         {
             "connection_string": connection_string,
@@ -686,31 +754,17 @@ def discover_index_nodes(
             "client_key_path": client_key_path,
         }
     )
-
-    last_error: Exception | None = None
-    with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-        for endpoint in endpoints:
-            url = f"{scheme}://{endpoint}/pools/default/nodeServices"
-            try:
-                logger.info(f"Discovering index nodes from: {url}")
-                response = client.get(url, auth=auth)
-                response.raise_for_status()
-                # Whichever address answered tells us which network this client
-                # is on, and so which of each node's addresses to try first.
-                reached_host = endpoint.rsplit(":", 1)[0]
-                nodes = _parse_index_nodes(
-                    response.json(), scheme, index_key, reached_host
-                )
-                logger.info(f"Found {len(nodes)} index node(s) via {endpoint}")
-                return nodes
-            except Exception as e:
-                logger.warning(f"Failed to discover index nodes from {endpoint}: {e}")
-                last_error = e
-
-    raise RuntimeError(
-        f"Failed to discover index nodes from all management endpoints: "
-        f"{endpoints}. Last error: {last_error}"
+    payload, reached_host = _node_services(
+        cluster, connection_string, verify_ssl, auth, refresh=refresh
     )
+    nodes = _parse_index_nodes(
+        payload,
+        "https" if is_tls else "http",
+        "indexHttps" if is_tls else "indexHttp",
+        reached_host,
+    )
+    logger.info(f"Found {len(nodes)} index node(s) via {reached_host}")
+    return nodes
 
 
 def fetch_index_stats_from_rest_api(
@@ -749,23 +803,6 @@ def fetch_index_stats_from_rest_api(
         RuntimeError: If discovery fails, if no index node could be reached, or
             if every node reported the keyspace or index as absent.
     """
-    nodes = discover_index_nodes(
-        cluster,
-        connection_string,
-        username,
-        password,
-        ca_cert_path,
-        timeout,
-        client_cert_path=client_cert_path,
-        client_key_path=client_key_path,
-        strict_cert_validation=strict_cert_validation,
-    )
-    if not nodes:
-        raise RuntimeError(
-            "No index-service nodes found in the cluster — nothing to query for "
-            "index statistics."
-        )
-
     path = build_stats_path(bucket_name, scope_name, collection_name, index_name)
     # Booleans must be rendered lowercase for the Go-based index service.
     params = {"skipEmpty": "true"} if skip_empty else {}
@@ -784,35 +821,62 @@ def fetch_index_stats_from_rest_api(
     per_node: dict[str, dict[str, Any]] = {}
     not_hosted: list[str] = []
     failures: list[dict[str, str]] = []
-    with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-        for node in nodes:
-            last_error: Exception | None = None
-            absent = False
-            for base_url in node["stats_urls"]:
-                url = f"{base_url}{path}"
-                try:
-                    logger.info(f"Fetching index stats from: {url}")
-                    response = client.get(url, params=params, auth=auth)
-                    if response.status_code == httpx.codes.NOT_FOUND:
-                        # The server answered: it does not hold this keyspace or
-                        # index. That is a definitive reply, not a transport
-                        # fault, so stop here — trying this node's other address
-                        # could only replace it with a connection error.
-                        logger.info(f"Not hosted on {node['node']}: {url}")
-                        absent = True
+    previous_nodes = None
+    # The cached node list first; if no node answered, the topology may have
+    # changed, so ask the cluster once more and retry only if the list differs.
+    for refresh in (False, True):
+        nodes = discover_index_nodes(
+            cluster,
+            connection_string,
+            username,
+            password,
+            ca_cert_path,
+            client_cert_path=client_cert_path,
+            client_key_path=client_key_path,
+            strict_cert_validation=strict_cert_validation,
+            refresh=refresh,
+        )
+        if refresh and nodes == previous_nodes:
+            break
+        previous_nodes = nodes
+        per_node, not_hosted, failures = {}, [], []
+        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+            for node in nodes:
+                last_error: Exception | None = None
+                absent = False
+                for base_url in node["stats_urls"]:
+                    url = f"{base_url}{path}"
+                    try:
+                        logger.info(f"Fetching index stats from: {url}")
+                        response = client.get(url, params=params, auth=auth)
+                        if response.status_code == httpx.codes.NOT_FOUND:
+                            # The server answered: it does not hold this keyspace or
+                            # index. That is a definitive reply, not a transport
+                            # fault, so stop here — trying this node's other address
+                            # could only replace it with a connection error.
+                            logger.info(f"Not hosted on {node['node']}: {url}")
+                            absent = True
+                            last_error = None
+                            break
+                        response.raise_for_status()
+                        per_node[node["node"]] = response.json()
                         last_error = None
                         break
-                    response.raise_for_status()
-                    per_node[node["node"]] = response.json()
-                    last_error = None
-                    break
-                except Exception as e:
-                    logger.warning(f"Failed to fetch index stats from {url}: {e}")
-                    last_error = e
-            if absent:
-                not_hosted.append(node["node"])
-            elif last_error is not None:
-                failures.append({"node": node["node"], "error": str(last_error)})
+                    except Exception as e:
+                        logger.warning(f"Failed to fetch index stats from {url}: {e}")
+                        last_error = e
+                if absent:
+                    not_hosted.append(node["node"])
+                elif last_error is not None:
+                    failures.append({"node": node["node"], "error": str(last_error)})
+        if per_node or not_hosted:
+            break
+
+    if not previous_nodes:
+        raise RuntimeError(
+            "No index-service nodes found in the cluster — nothing to query for "
+            "index statistics."
+        )
 
     if not per_node:
         if not_hosted and not failures:

@@ -37,7 +37,7 @@ from ...utils.operational.connection_string import (
 )
 from ...utils.operational.constants import ENDPOINT_PING_TIMEOUT_SECONDS
 from ...utils.operational.context import get_cluster_connection
-from ...utils.operational.index_utils import resolve_management_endpoints
+from ...utils.operational.index_utils import endpoint_attempts
 from .query import run_cluster_query
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.server")
@@ -230,26 +230,17 @@ def get_bucket_config(
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        # Ask the SDK where management actually listens rather than appending the
-        # default port to the connection string's hosts: the port it carries is a KV
-        # one, and a port-mapped or NAT'd cluster serves management elsewhere. Same
-        # resolution get_cluster_tasks/get_index_stats use.
-        endpoints = resolve_management_endpoints(
-            get_cluster_connection(ctx), connection_string
-        )
-        if not endpoints:
-            raise ValueError(
-                f"No management endpoints found for connection_string: "
-                f"{connection_string!r}"
-            )
-
+        # Ask the cluster (nodeServices) where management listens on each node, by
+        # hostname so TLS host-name verification sees the name on the certificate.
+        # The answer is cached, and refreshed once if none of the nodes respond.
         path = "/pools/default/buckets"
         if bucket_name is not None:
             path = f"{path}/{quote(bucket_name, safe='')}"
 
-        # Failover, not fan-out: bucket config is tracked cluster-wide and every node
-        # relays the same answer, so the first host that responds is complete — the
-        # rest are only tried if it is unreachable. Same reasoning as get_cluster_tasks.
+        # One node, not all: bucket config is tracked cluster-wide and every node
+        # relays the same answer, so the call goes to one node and sticks to it (see
+        # endpoint_attempts for the single refresh-and-retry). Same reasoning as
+        # get_cluster_tasks.
         # Verified against a real 3-node 7.6 cluster (including mid-rebalance): bucket
         # list/config and the raw vBucketServerMap were identical from every node, down
         # to the byte, aside from each node's own identity markers. The one caveat found
@@ -259,17 +250,30 @@ def get_bucket_config(
         # resolves to a DNS/SRV record backed by a rotating node set rather than fixed,
         # verified cluster members.
         last_error: Exception | None = None
-        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-            for host in endpoints:
+        for endpoints in endpoint_attempts(
+            get_cluster_connection(ctx),
+            connection_string,
+            "management",
+            verify_ssl,
+            auth,
+            one_node=True,
+        ):
+            if not endpoints:
+                raise ValueError(
+                    f"No management endpoints found for connection_string: "
+                    f"{connection_string!r}"
+                )
+            with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+                host = endpoints[0]
                 try:
                     response = client.get(
                         f"{protocol}://{host}{path}",
                         auth=auth,
                     )
                     # A 4xx is this request being refused (unknown bucket, insufficient
-                    # role), not the host being unreachable: every other node would
+                    # role), not the host being unreachable: any other node would
                     # refuse it identically, so report the server's reason instead of
-                    # failing over and burying it under "failed to reach any host".
+                    # retrying and burying it under "failed to reach".
                     if 400 <= response.status_code < 500:
                         detail = response.text.strip() or response.reason_phrase
                         raise ValueError(
@@ -291,13 +295,13 @@ def get_bucket_config(
                     logger.warning(f"Failed to decode bucket config from {host}: {e}")
                     last_error = e
                 except ValueError:
-                    # The request itself was refused — failing over would only
-                    # collect the same refusal from every other node.
+                    # The request itself was refused — retrying on a refreshed node
+                    # list would only collect the same refusal.
                     raise
                 except Exception as e:
                     logger.warning(f"Failed to fetch bucket config from {host}: {e}")
                     last_error = e
-        raise RuntimeError(f"Failed to reach any host in {endpoints}: {last_error}")
+        raise RuntimeError(f"Failed to reach {host}: {last_error}")
     except ValueError as e:
         logger.warning(f"Rejected get_bucket_config request: {e}")
         raise
@@ -509,24 +513,26 @@ def get_cluster_metrics(
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        # Ask the SDK where management actually listens rather than appending the
-        # default port to the connection string's hosts: the port it carries is a KV
-        # one, and a port-mapped or NAT'd cluster serves management elsewhere. Same
-        # resolution get_index_stats uses.
-        endpoints = resolve_management_endpoints(
-            get_cluster_connection(ctx), connection_string
-        )
-        if not endpoints:
-            raise ValueError(
-                f"No management endpoints found for connection_string: "
-                f"{connection_string!r}"
-            )
-
-        # Failover, not fan-out: stats/range answers for the whole cluster from any
-        # node, so the first host that responds is the complete answer.
+        # Ask the cluster (nodeServices) where management listens on each node, by
+        # hostname so TLS host-name verification sees the name on the certificate.
+        # The answer is cached, and refreshed once if none of the nodes respond.
+        # One node, not all: stats/range answers for the whole cluster from any node.
         last_error: Exception | None = None
-        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-            for host in endpoints:
+        for endpoints in endpoint_attempts(
+            get_cluster_connection(ctx),
+            connection_string,
+            "management",
+            verify_ssl,
+            auth,
+            one_node=True,
+        ):
+            if not endpoints:
+                raise ValueError(
+                    f"No management endpoints found for connection_string: "
+                    f"{connection_string!r}"
+                )
+            with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+                host = endpoints[0]
                 try:
                     response = client.post(
                         f"{protocol}://{host}/pools/default/stats/range",
@@ -541,7 +547,7 @@ def get_cluster_metrics(
                     return {"status": "success", "data": data}
                 except Exception as e:
                     last_error = e
-        raise RuntimeError(f"Failed to reach any host in {endpoints}: {last_error}")
+        raise RuntimeError(f"Failed to reach {host}: {last_error}")
     except ValueError as e:
         # Up-front, documented rejections (bad input, Capella, no hosts) — not a
         # system fault, so no traceback noise in the logs.
@@ -599,27 +605,29 @@ def get_cluster_tasks(ctx: Context, timeout: int = 30) -> list[dict[str, Any]]:
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        # Ask the SDK where management actually listens rather than appending the
-        # default port to the connection string's hosts: the port it carries is a KV
-        # one, and a port-mapped or NAT'd cluster serves management elsewhere. Same
-        # resolution get_index_stats uses.
-        endpoints = resolve_management_endpoints(
-            get_cluster_connection(ctx), connection_string
-        )
-        if not endpoints:
-            raise ValueError(
-                f"No management endpoints found for connection_string: "
-                f"{connection_string!r}"
-            )
-
-        # Failover, not fan-out: tasks are tracked by the orchestrator and every node
-        # relays its view, so any one node returns the whole cluster's answer. The first
-        # host that responds is therefore complete — the rest are only tried if it is
-        # unreachable. (Contrast fetch_index_stats_from_rest_api, which must visit every
-        # index node because each one knows only its own indexes.)
+        # Ask the cluster (nodeServices) where management listens on each node, by
+        # hostname so TLS host-name verification sees the name on the certificate.
+        # The answer is cached, and refreshed once if none of the nodes respond.
+        # One node, not all: tasks are tracked by the orchestrator and every node
+        # relays its view, so any one node returns the whole cluster's answer.
+        # (Contrast fetch_index_stats_from_rest_api, which must visit every index node
+        # because each one knows only its own indexes.)
         last_error: Exception | None = None
-        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-            for host in endpoints:
+        for endpoints in endpoint_attempts(
+            get_cluster_connection(ctx),
+            connection_string,
+            "management",
+            verify_ssl,
+            auth,
+            one_node=True,
+        ):
+            if not endpoints:
+                raise ValueError(
+                    f"No management endpoints found for connection_string: "
+                    f"{connection_string!r}"
+                )
+            with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+                host = endpoints[0]
                 try:
                     response = client.get(
                         f"{protocol}://{host}/pools/default/tasks",
@@ -639,7 +647,7 @@ def get_cluster_tasks(ctx: Context, timeout: int = 30) -> list[dict[str, Any]]:
                 except Exception as e:
                     logger.warning(f"Failed to fetch cluster tasks from {host}: {e}")
                     last_error = e
-        raise RuntimeError(f"Failed to reach any host in {endpoints}: {last_error}")
+        raise RuntimeError(f"Failed to reach {host}: {last_error}")
     except Exception as e:
         logger.error(f"Error getting cluster tasks: {e}", exc_info=True)
         raise
@@ -690,25 +698,27 @@ def get_cluster_health_snapshot(ctx: Context, timeout: int = 30) -> dict[str, An
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        # Ask the SDK where management actually listens rather than appending the
-        # default port to the connection string's hosts: the port it carries is a KV
-        # one, and a port-mapped or NAT'd cluster serves management elsewhere. Same
-        # resolution get_index_stats uses.
-        endpoints = resolve_management_endpoints(
-            get_cluster_connection(ctx), connection_string
-        )
-        if not endpoints:
-            raise ValueError(
-                f"No management endpoints found for connection_string: "
-                f"{connection_string!r}"
-            )
-
-        # Failover, not fan-out: every node relays the whole cluster's topology, so the
-        # first host that answers gives the complete picture and the rest are only tried
-        # if it is unreachable.
+        # Ask the cluster (nodeServices) where management listens on each node, by
+        # hostname so TLS host-name verification sees the name on the certificate.
+        # The answer is cached, and refreshed once if none of the nodes respond.
+        # One node, not all: every node relays the whole cluster's topology, so any one
+        # node gives the complete picture.
         last_error: Exception | None = None
-        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-            for host in endpoints:
+        for endpoints in endpoint_attempts(
+            get_cluster_connection(ctx),
+            connection_string,
+            "management",
+            verify_ssl,
+            auth,
+            one_node=True,
+        ):
+            if not endpoints:
+                raise ValueError(
+                    f"No management endpoints found for connection_string: "
+                    f"{connection_string!r}"
+                )
+            with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+                host = endpoints[0]
                 try:
                     payloads = []
                     for path in (
@@ -746,7 +756,7 @@ def get_cluster_health_snapshot(ctx: Context, timeout: int = 30) -> dict[str, An
                         f"Failed to fetch cluster health snapshot from {host}: {e}"
                     )
                     last_error = e
-        raise RuntimeError(f"Failed to reach any host in {endpoints}: {last_error}")
+        raise RuntimeError(f"Failed to reach {host}: {last_error}")
     except Exception as e:
         logger.error(f"Error getting cluster health snapshot: {e}", exc_info=True)
         raise
@@ -953,23 +963,26 @@ def get_cluster_system_events(
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        # Ask the SDK where management actually listens rather than appending the
-        # default port to the connection string's hosts: the port it carries is a KV
-        # one, and a port-mapped or NAT'd cluster serves management elsewhere. Same
-        # resolution get_index_stats uses.
-        endpoints = resolve_management_endpoints(
-            get_cluster_connection(ctx), connection_string
-        )
-        if not endpoints:
-            raise ValueError(
-                f"No management endpoints found for connection_string: "
-                f"{connection_string!r}"
-            )
-
-        # Failover, not fan-out
+        # Ask the cluster (nodeServices) where management listens on each node, by
+        # hostname so TLS host-name verification sees the name on the certificate.
+        # The answer is cached, and refreshed once if none of the nodes respond.
+        # One node, not all
         last_error: Exception | None = None
-        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-            for host in endpoints:
+        for endpoints in endpoint_attempts(
+            get_cluster_connection(ctx),
+            connection_string,
+            "management",
+            verify_ssl,
+            auth,
+            one_node=True,
+        ):
+            if not endpoints:
+                raise ValueError(
+                    f"No management endpoints found for connection_string: "
+                    f"{connection_string!r}"
+                )
+            with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+                host = endpoints[0]
                 try:
                     response = client.get(
                         f"{protocol}://{host}/events",
@@ -977,9 +990,9 @@ def get_cluster_system_events(
                         auth=auth,
                     )
                     # A 4xx is this request being refused, not the host being
-                    # unreachable: every other node would refuse it identically,
-                    # so report the server's reason instead of failing over and
-                    # burying it under "failed to reach any host".
+                    # unreachable: any other node would refuse it identically,
+                    # so report the server's reason instead of retrying and
+                    # burying it under "failed to reach".
                     if 400 <= response.status_code < 500:
                         raise ValueError(_system_events_rejection(response))
                     response.raise_for_status()
@@ -1004,15 +1017,15 @@ def get_cluster_system_events(
                     )
                     last_error = e
                 except ValueError:
-                    # The request itself was refused — failing over would only
-                    # collect the same refusal from every other node.
+                    # The request itself was refused — retrying on a refreshed node
+                    # list would only collect the same refusal.
                     raise
                 except Exception as e:
                     logger.warning(
                         f"Failed to fetch cluster system events from {host}: {e}"
                     )
                     last_error = e
-        raise RuntimeError(f"Failed to reach any host in {endpoints}: {last_error}")
+        raise RuntimeError(f"Failed to reach {host}: {last_error}")
     except ValueError as e:
         logger.warning(f"Rejected get_cluster_system_events request: {e}")
         raise

@@ -69,7 +69,7 @@ def _patch_endpoints(endpoints: list[str] | None = None):
     resolved = ["localhost:8093"] if endpoints is None else endpoints
     return patch.multiple(
         "cb_mcp.tools.operational.query_admin",
-        resolve_query_endpoints=MagicMock(return_value=resolved),
+        endpoint_attempts=MagicMock(side_effect=lambda *a, **k: iter([resolved])),
         get_cluster_connection=MagicMock(return_value=MagicMock()),
     )
 
