@@ -18,15 +18,23 @@ import functools
 import inspect
 from collections.abc import Callable
 
+from .constants import MAX_ERROR_MESSAGE_LENGTH
 from .responses import error_message
 
 
 def _shortened(error: Exception) -> Exception | None:
-    """A short stand-in for ``error``, or ``None`` if its message is already fine."""
-    short = error_message(error)
-    if short == str(error):
+    """A short stand-in for ``error``, or ``None`` if its message is already fine.
+
+    An error with an ``error_context`` is an SDK dump, so it is always condensed
+    without ever being stringified. Anything else is stringified once and left
+    alone unless it is over the cap.
+    """
+    if getattr(error, "error_context", None) is not None:
+        return RuntimeError(error_message(error))
+    text = str(error)
+    if len(text) <= MAX_ERROR_MESSAGE_LENGTH:
         return None
-    return RuntimeError(short)
+    return RuntimeError(error_message(text))
 
 
 def wrap_with_error_shortening(fn: Callable) -> Callable:

@@ -1,10 +1,14 @@
 """Tests for the error-shortening wrapper and the parser-list trimming."""
 
 import inspect
+from unittest.mock import patch
 
 import pytest
+from fastmcp import Client, FastMCP
 from lark_sqlpp import parse_sqlpp
 
+from cb_mcp.servers.operational.spec import SPEC
+from cb_mcp.tool_registration import prepare_tools_for_registration
 from cb_mcp.utils.constants import MAX_ERROR_MESSAGE_LENGTH
 from cb_mcp.utils.error_handling import wrap_with_error_shortening
 
@@ -63,3 +67,55 @@ class TestWrapper:
         with pytest.raises(RuntimeError) as info:
             await wrapped()
         assert len(str(info.value)) <= MAX_ERROR_MESSAGE_LENGTH
+
+
+class _FakeContext:
+    """Stands in for an SDK error context so no couchbase import is needed."""
+
+    first_error_code = 3000
+    first_error_message = "syntax error"
+
+
+class _DumpError(Exception):
+    """An exception whose ``str()`` must never be called."""
+
+    error_context = _FakeContext()
+
+    def __str__(self):
+        raise AssertionError("str() called on an SDK-style error")
+
+
+def test_sdk_error_is_not_stringified():
+    def tool():
+        raise _DumpError()
+
+    with pytest.raises(RuntimeError, match="3000: syntax error"):
+        wrap_with_error_shortening(tool)()
+
+
+@pytest.mark.asyncio
+async def test_registered_tool_error_is_capped_for_the_client():
+    """The wrapper is installed by registration and reaches a real MCP client."""
+    tools, _, _ = prepare_tools_for_registration(
+        SPEC,
+        read_only_mode=True,
+        disabled_tools=None,
+        confirmation_required_tools=None,
+    )
+    tool = next(t for t in tools if t.__name__ == "get_buckets_in_cluster")
+    server = FastMCP("t")
+    server.tool(tool)
+
+    with patch(
+        "cb_mcp.tools.operational.server.get_cluster_connection",
+        side_effect=ValueError("x" * 5000),
+    ):
+        async with Client(server) as client:
+            result = await client.call_tool(
+                "get_buckets_in_cluster", {}, raise_on_error=False
+            )
+
+    assert result.is_error
+    text = result.content[0].text
+    assert len(text) < MAX_ERROR_MESSAGE_LENGTH + 100
+    assert "[truncated]" in text
