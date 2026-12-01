@@ -52,6 +52,22 @@ def cas_options(option_cls: Any, cas: str | None) -> Any:
     return option_cls(cas=parse_cas(cas))
 
 
+def add_cas_option(options: Any, option_cls: Any, cas: str | None) -> Any:
+    """Add a CAS to options built elsewhere, or return them unchanged if none is given.
+
+    Lets a tool combine a CAS with other options (durability, expiry) into one SDK
+    options object. ``options`` may be None, in which case a new ``option_cls`` is
+    created, so the no-options call path stays unchanged when nothing is requested.
+    """
+    if cas is None:
+        return options
+    parsed = parse_cas(cas)
+    if options is None:
+        return option_cls(cas=parsed)
+    options["cas"] = parsed
+    return options
+
+
 def result_cas(result: Any) -> str | None:
     """Return a result's CAS as a decimal string, or None when it has none.
 

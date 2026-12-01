@@ -220,11 +220,11 @@ Write tools (marked ✏️) are **not loaded** while [read-only mode](#read-only
 | --- | --- |
 | `get_document_by_id` | Get a document by ID. Optionally takes `with_cas` to also return the document's revision, for a CAS-guarded write back |
 | `lookup_subdocument` | Read specific paths, existence checks or counts without fetching the whole document |
-| `upsert_document_by_id` ✏️ | Upsert a document by ID |
-| `insert_document_by_id` ✏️ | Insert a new document (fails if it exists) |
-| `replace_document_by_id` ✏️ | Replace an existing document (fails if it doesn't exist). Optionally takes `cas` for optimistic concurrency |
-| `delete_document_by_id` ✏️ | Delete a document by ID. Optionally takes `cas` for optimistic concurrency |
-| `mutate_subdocument` ✏️ | Modify paths in an existing document (upsert, insert, replace, remove, array ops, counters). Optionally takes `cas` for optimistic concurrency (not with `store_semantics` `INSERT`) and `store_semantics` to create the document when it is missing |
+| `upsert_document_by_id` ✏️ | Upsert a document by ID. Optionally takes `durability` and `expiry_seconds` |
+| `insert_document_by_id` ✏️ | Insert a new document (fails if it exists). Optionally takes `durability` and `expiry_seconds` |
+| `replace_document_by_id` ✏️ | Replace an existing document (fails if it doesn't exist). Optionally takes `durability`, `expiry_seconds` and `cas` for optimistic concurrency |
+| `delete_document_by_id` ✏️ | Delete a document by ID. Optionally takes `durability` and `cas` for optimistic concurrency |
+| `mutate_subdocument` ✏️ | Modify paths in a document (upsert, insert, replace, remove, array ops, counters). Optionally takes `durability`, `expiry_seconds`, `cas` for optimistic concurrency (not with `store_semantics` `INSERT`) and `store_semantics` to create the document when it is missing |
 
 #### Query and indexing
 
