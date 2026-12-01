@@ -16,7 +16,12 @@ classifiers = [
 
 dependencies = [
     "click>=8.2.1,<9.0.0",
-    "couchbase>=4.4.0,<5.0.0",
+    # Held below 4.7: tests/integration/operational/test_logging_integration.py::
+    # test_log_file_rotates_when_max_bytes_exceeded only rotates because the SDK's
+    # startup record sits in the DEBUG file ahead of the Environment record, and
+    # 4.7.0 no longer writes it there. 4.7 also adds grpcio/protobuf. Lift this
+    # once that test generates its own log volume.
+    "couchbase>=4.4.0,<4.7.0",
     "lark-sqlpp>=0.2.1",
     "fastmcp>=3.4.3,<4.0.0",
     "reo-census==0.2.0",
