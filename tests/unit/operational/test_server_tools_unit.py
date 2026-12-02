@@ -544,7 +544,9 @@ class TestGetClusterMetrics:
         resolved = ["localhost:8091"] if endpoints is None else endpoints
         return patch.multiple(
             "cb_mcp.tools.operational.server",
-            resolve_management_endpoints=MagicMock(return_value=resolved),
+            get_cluster_topology=MagicMock(
+                side_effect=lambda *a, **k: iter([resolved])
+            ),
             get_cluster_connection=MagicMock(return_value=MagicMock()),
         )
 
@@ -639,8 +641,8 @@ class TestGetClusterMetrics:
         assert mock_client.post.call_args[1]["auth"] == ("admin", "password")
         assert result == {"status": "success", "data": rest_response}
 
-    def test_multi_host_failover(self) -> None:
-        """If the first host fails, the second one should be tried."""
+    def test_sticks_to_the_first_node(self) -> None:
+        """A failing node fails the call: the next node is not tried."""
         settings = {**_VALID_SETTINGS, "connection_string": "couchbase://host1,host2"}
         ctx = _make_ctx_with_settings(settings)
         client_patch, mock_client = self._patch_httpx_client(
@@ -651,21 +653,22 @@ class TestGetClusterMetrics:
         with client_patch, self._patch_endpoints(["host1:8091", "host2:8091"]):
             result = get_cluster_metrics(ctx, metrics=[])
 
-        assert result == {"status": "success", "data": [{"data": []}]}
-        assert mock_client.post.call_count == 2
+        assert result["status"] == "error"
+        assert "host1" in result["error"]
+        assert mock_client.post.call_count == 1
 
-    def test_returns_error_envelope_when_all_hosts_fail(self) -> None:
-        """When every host fails, the tool returns a structured error response."""
-        settings = {**_VALID_SETTINGS, "connection_string": "couchbase://host1,host2"}
-        ctx = _make_ctx_with_settings(settings)
-        error = httpx.ConnectError("refused")
-        client_patch, _ = self._patch_httpx_client("post", [error, error])
+    def test_returns_error_envelope_when_the_node_fails(self) -> None:
+        """When the node fails, the tool returns a structured error response."""
+        ctx = _make_ctx_with_settings(_VALID_SETTINGS)
+        client_patch, _ = self._patch_httpx_client(
+            "post", [httpx.ConnectError("refused")]
+        )
 
-        with client_patch, self._patch_endpoints(["host1:8091", "host2:8091"]):
+        with client_patch, self._patch_endpoints(["host1:8091"]):
             result = get_cluster_metrics(ctx, metrics=[])
 
         assert result["status"] == "error"
-        assert "host1" in result["error"] and "host2" in result["error"]
+        assert "host1" in result["error"]
         assert "Failed to get cluster metrics" in result["message"]
 
     def test_rejects_non_dict_spec_without_rest_call(self) -> None:
@@ -802,47 +805,43 @@ class TestGetClusterTasks:
         with client_patch, TestGetClusterMetrics._patch_endpoints():
             assert get_cluster_tasks(ctx) == []
 
-    def test_falls_over_to_second_host(self) -> None:
-        """A dead first host must not fail the call — the next host is tried."""
+    def test_sticks_to_the_first_node(self) -> None:
+        """A failing node fails the call: the next node is not tried."""
         ctx = _make_ctx_with_settings(
             {**_VALID_SETTINGS, "connection_string": "couchbase://host1,host2"}
         )
-        tasks = [{"type": "rebalance", "status": "notRunning"}]
         client_patch, mock_client = TestGetClusterMetrics._patch_httpx_client(
             "get",
             [
                 httpx.ConnectError("host1 unreachable"),
-                TestGetClusterMetrics._ok_response(tasks),
+                TestGetClusterMetrics._ok_response([]),
             ],
         )
 
         with (
             client_patch,
             TestGetClusterMetrics._patch_endpoints(["host1:8091", "host2:8091"]),
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
-            result = get_cluster_tasks(ctx)
+            get_cluster_tasks(ctx)
 
-        assert result == tasks
-        assert mock_client.get.call_count == 2
+        assert mock_client.get.call_count == 1
 
-    def test_raises_when_every_host_fails(self) -> None:
-        """All hosts down surfaces as a RuntimeError naming the hosts tried."""
-        ctx = _make_ctx_with_settings(
-            {**_VALID_SETTINGS, "connection_string": "couchbase://host1,host2"}
-        )
+    def test_raises_naming_the_node_when_it_fails(self) -> None:
+        """The node failing surfaces as a RuntimeError naming it."""
+        ctx = _make_ctx_with_settings(_VALID_SETTINGS)
         client_patch, mock_client = TestGetClusterMetrics._patch_httpx_client(
-            "get",
-            [httpx.ConnectError("down"), httpx.ConnectError("down")],
+            "get", [httpx.ConnectError("down")]
         )
 
         with (
             client_patch,
-            TestGetClusterMetrics._patch_endpoints(["host1:8091", "host2:8091"]),
-            pytest.raises(RuntimeError, match="Failed to reach any host"),
+            TestGetClusterMetrics._patch_endpoints(["host1:8091"]),
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
             get_cluster_tasks(ctx)
 
-        assert mock_client.get.call_count == 2
+        assert mock_client.get.call_count == 1
 
     def test_uses_resolved_endpoint_and_tasks_path(self) -> None:
         """Plain connections hit the SDK-resolved endpoint over http."""
@@ -1029,8 +1028,8 @@ class TestGetBucketConfig:
         url = mock_client.get.call_args[0][0]
         assert url == "http://localhost:8091/pools/default/buckets/a%20bucket%2Fweird"
 
-    def test_falls_over_to_second_host(self) -> None:
-        """A dead first host must not fail the call — the next host is tried."""
+    def test_sticks_to_the_first_node(self) -> None:
+        """A failing node fails the call: the next node is not tried."""
         ctx = _make_ctx_with_settings(
             {**_VALID_SETTINGS, "connection_string": "couchbase://host1,host2"}
         )
@@ -1045,30 +1044,27 @@ class TestGetBucketConfig:
         with (
             client_patch,
             TestGetClusterMetrics._patch_endpoints(["host1:8091", "host2:8091"]),
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
-            result = get_bucket_config(ctx, bucket_name="travel-sample")
+            get_bucket_config(ctx, bucket_name="travel-sample")
 
-        assert result["name"] == "travel-sample"
-        assert mock_client.get.call_count == 2
+        assert mock_client.get.call_count == 1
 
-    def test_raises_when_every_host_fails(self) -> None:
-        """All hosts down surfaces as a RuntimeError naming the hosts tried."""
-        ctx = _make_ctx_with_settings(
-            {**_VALID_SETTINGS, "connection_string": "couchbase://host1,host2"}
-        )
+    def test_raises_naming_the_node_when_it_fails(self) -> None:
+        """The node failing surfaces as a RuntimeError naming it."""
+        ctx = _make_ctx_with_settings(_VALID_SETTINGS)
         client_patch, mock_client = TestGetClusterMetrics._patch_httpx_client(
-            "get",
-            [httpx.ConnectError("down"), httpx.ConnectError("down")],
+            "get", [httpx.ConnectError("down")]
         )
 
         with (
             client_patch,
-            TestGetClusterMetrics._patch_endpoints(["host1:8091", "host2:8091"]),
-            pytest.raises(RuntimeError, match="Failed to reach any host"),
+            TestGetClusterMetrics._patch_endpoints(["host1:8091"]),
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
             get_bucket_config(ctx, bucket_name="travel-sample")
 
-        assert mock_client.get.call_count == 2
+        assert mock_client.get.call_count == 1
 
     def test_unknown_bucket_surfaces_server_message_without_failover(self) -> None:
         """A 404 is the request being refused, not the host being unreachable:
@@ -1145,7 +1141,9 @@ class TestGetClusterHealthSnapshot:
         resolved = ["localhost:8091"] if endpoints is None else endpoints
         return patch.multiple(
             "cb_mcp.tools.operational.server",
-            resolve_management_endpoints=MagicMock(return_value=resolved),
+            get_cluster_topology=MagicMock(
+                side_effect=lambda *a, **k: iter([resolved])
+            ),
             get_cluster_connection=MagicMock(return_value=MagicMock()),
         )
 
@@ -1304,56 +1302,58 @@ class TestGetClusterHealthSnapshot:
             .startswith("https://localhost:18091/")
         )
 
-    def test_falls_over_to_second_host(self) -> None:
-        """A dead first host must not fail the call — the next host is tried."""
+    def test_sticks_to_the_first_node(self) -> None:
+        """A failing node fails the call: the next node is not tried."""
         ctx = _make_ctx_with_settings(_VALID_SETTINGS)
         client_patch, mock_client = TestGetClusterMetrics._patch_httpx_client(
             "get", [httpx.ConnectError("host1 unreachable"), *self._ok_responses()]
         )
 
-        with client_patch, self._patch_endpoints(["host1:8091", "host2:8091"]):
-            snapshot = get_cluster_health_snapshot(ctx)
+        with (
+            client_patch,
+            self._patch_endpoints(["host1:8091", "host2:8091"]),
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
+        ):
+            get_cluster_health_snapshot(ctx)
 
-        assert snapshot["cluster"]["nodes_total"] == 2
-        # One failed attempt on host1, then all three reads on host2.
-        assert mock_client.get.call_count == 4
-        assert mock_client.get.call_args_list[-1].args[0].startswith("http://host2:")
+        assert mock_client.get.call_count == 1
 
-    def test_partial_failure_moves_to_next_host(self) -> None:
-        """A host that answers the first read but not the second is abandoned.
+    def test_partial_failure_fails_the_call(self) -> None:
+        """A node that answers the first read but not the second fails the call.
 
-        Returning a snapshot merged from a half-read host would be worse than
-        trying the next one: the join would silently lose the orchestrator.
+        Returning a snapshot merged from a half-read node would be worse than
+        failing: the join would silently lose the orchestrator.
         """
         ctx = _make_ctx_with_settings(_VALID_SETTINGS)
         first, *_ = self._ok_responses()
         client_patch, mock_client = TestGetClusterMetrics._patch_httpx_client(
-            "get",
-            [first, httpx.ConnectError("died mid-read"), *self._ok_responses()],
-        )
-
-        with client_patch, self._patch_endpoints(["host1:8091", "host2:8091"]):
-            snapshot = get_cluster_health_snapshot(ctx)
-
-        assert snapshot["cluster"]["orchestrator"] == "ns_1@10.0.1.11"
-        assert mock_client.get.call_count == 5
-        assert mock_client.get.call_args_list[-1].args[0].startswith("http://host2:")
-
-    def test_raises_when_every_host_fails(self) -> None:
-        """All hosts down surfaces as a RuntimeError naming the hosts tried."""
-        ctx = _make_ctx_with_settings(_VALID_SETTINGS)
-        client_patch, mock_client = TestGetClusterMetrics._patch_httpx_client(
-            "get", [httpx.ConnectError("down"), httpx.ConnectError("down")]
+            "get", [first, httpx.ConnectError("died mid-read")]
         )
 
         with (
             client_patch,
-            self._patch_endpoints(["host1:8091", "host2:8091"]),
-            pytest.raises(RuntimeError, match="Failed to reach any host"),
+            self._patch_endpoints(["host1:8091"]),
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
             get_cluster_health_snapshot(ctx)
 
         assert mock_client.get.call_count == 2
+
+    def test_raises_naming_the_node_when_it_fails(self) -> None:
+        """The node failing surfaces as a RuntimeError naming it."""
+        ctx = _make_ctx_with_settings(_VALID_SETTINGS)
+        client_patch, mock_client = TestGetClusterMetrics._patch_httpx_client(
+            "get", [httpx.ConnectError("down")]
+        )
+
+        with (
+            client_patch,
+            self._patch_endpoints(["host1:8091"]),
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
+        ):
+            get_cluster_health_snapshot(ctx)
+
+        assert mock_client.get.call_count == 1
 
 
 class TestGetClusterSystemEvents:
@@ -1373,7 +1373,9 @@ class TestGetClusterSystemEvents:
         resolved = ["localhost:8091"] if endpoints is None else endpoints
         return patch.multiple(
             "cb_mcp.tools.operational.server",
-            resolve_management_endpoints=MagicMock(return_value=resolved),
+            get_cluster_topology=MagicMock(
+                side_effect=lambda *a, **k: iter([resolved])
+            ),
             get_cluster_connection=MagicMock(return_value=MagicMock()),
         )
 
@@ -1564,8 +1566,8 @@ class TestGetClusterSystemEvents:
             mock_cls.return_value.__enter__.return_value = client
             get_cluster_system_events(ctx)
 
-    def test_still_fails_over_on_a_5xx(self):
-        """A server-side fault is not the request's fault — try the next host."""
+    def test_a_5xx_fails_the_call(self):
+        """A server-side fault fails the call: the next node is not tried."""
         broken = MagicMock()
         broken.status_code = 503
         broken.raise_for_status.side_effect = httpx.HTTPStatusError(
@@ -1582,12 +1584,12 @@ class TestGetClusterSystemEvents:
         with (
             self._patch_endpoints(["host1:8091", "host2:8091"]),
             patch("httpx.Client") as mock_cls,
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
             mock_cls.return_value.__enter__.return_value = client
-            result = get_cluster_system_events(ctx)
+            get_cluster_system_events(ctx)
 
-        assert client.get.call_count == 2
-        assert result["summary"]["returned"] == 4
+        assert client.get.call_count == 1
 
     def test_accepts_z_suffixed_since_time(self):
         _, client = self._call(since_time="2026-10-05T09:12:04Z")
@@ -1614,7 +1616,8 @@ class TestGetClusterSystemEvents:
 
         assert client.get.call_args.args[0].startswith("https://localhost:18091/")
 
-    def test_falls_over_to_second_endpoint(self):
+    def test_sticks_to_the_first_node(self):
+        """A failing node fails the call: the next node is not tried."""
         ok = MagicMock()
         ok.status_code = 200
         ok.json.return_value = self._events()
@@ -1626,25 +1629,25 @@ class TestGetClusterSystemEvents:
         with (
             self._patch_endpoints(["host1:8091", "host2:8091"]),
             patch("httpx.Client") as mock_cls,
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
             mock_cls.return_value.__enter__.return_value = client
-            result = get_cluster_system_events(ctx)
+            get_cluster_system_events(ctx)
 
-        assert client.get.call_count == 2
-        assert result["summary"]["returned"] == 4
+        assert client.get.call_count == 1
 
-    def test_raises_when_all_endpoints_fail(self):
+    def test_raises_naming_the_node_when_it_fails(self):
         client = MagicMock()
         client.get.side_effect = httpx.ConnectError("refused")
         ctx = _make_ctx_with_settings(_VALID_SETTINGS)
         with (
-            self._patch_endpoints(["host1:8091", "host2:8091"]),
+            self._patch_endpoints(["host1:8091"]),
             patch("httpx.Client") as mock_cls,
-            pytest.raises(RuntimeError, match="Failed to reach any host"),
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
             mock_cls.return_value.__enter__.return_value = client
             get_cluster_system_events(ctx)
-        assert client.get.call_count == 2
+        assert client.get.call_count == 1
 
     # -- shaping -------------------------------------------------------------
 
@@ -1801,20 +1804,18 @@ class TestGetClusterSystemEvents:
         _, client = self._call(since_time=since_time)
         assert client.get.call_args.kwargs["params"]["sinceTime"] == since_time
 
-    def test_fails_over_when_a_host_returns_malformed_json(self):
-        """JSONDecodeError subclasses ValueError, which the 4xx branch re-raises.
-
-        Without an explicit decode branch ahead of it, one garbled response
-        would abort the call instead of trying the next host.
-        """
+    def test_a_malformed_body_fails_the_call_rather_than_reading_as_a_rejection(self):
+        """JSONDecodeError subclasses ValueError, which the 4xx branch re-raises as
+        "the request was refused". A garbled body is the node misbehaving, so it
+        must fail the call as a failure to reach the node, not as a rejection."""
         garbled = MagicMock()
         garbled.status_code = 200
         garbled.raise_for_status.return_value = None
         garbled.json.side_effect = json.JSONDecodeError("Expecting value", "", 0)
         ok = MagicMock()
         ok.status_code = 200
-        ok.raise_for_status.return_value = None
         ok.json.return_value = self._events()
+        ok.raise_for_status.return_value = None
         client = MagicMock()
         client.get.side_effect = [garbled, ok]
 
@@ -1822,9 +1823,9 @@ class TestGetClusterSystemEvents:
         with (
             self._patch_endpoints(["host1:8091", "host2:8091"]),
             patch("httpx.Client") as mock_cls,
+            pytest.raises(RuntimeError, match="Failed to reach host1:8091"),
         ):
             mock_cls.return_value.__enter__.return_value = client
-            result = get_cluster_system_events(ctx)
+            get_cluster_system_events(ctx)
 
-        assert client.get.call_count == 2, "A garbled body must not abort the call"
-        assert result["summary"]["returned"] == 4
+        assert client.get.call_count == 1

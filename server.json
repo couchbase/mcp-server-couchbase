@@ -46,6 +46,13 @@
           "isSecret": false
         },
         {
+          "name": "CB_STRICT_CERT_VALIDATION",
+          "description": "Strict X.509 (RFC 5280) validation of the server certificate for the REST-based tools. On by default. WARNING: setting this to false is NOT advisable and is entirely at your own risk, as it weakens TLS protection against forged certificates and man-in-the-middle attacks. If your private CA is rejected (for example, Basic Constraints not marked critical), reissue the CA instead. The SDK connection is not affected.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
           "name": "CB_CLIENT_CERT_PATH",
           "description": "Couchbase client certificate path. Required for mTLS authentication.",
           "isRequired": false,
@@ -1520,6 +1527,13 @@
           "description": "Couchbase CA certificate path. Required for TLS authentication in non Capella clusters.",
           "isRequired": false,
           "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_STRICT_CERT_VALIDATION",
+          "description": "Strict X.509 (RFC 5280) validation of the server certificate for the REST-based tools. On by default. WARNING: setting this to false is NOT advisable and is entirely at your own risk, as it weakens TLS protection against forged certificates and man-in-the-middle attacks. If your private CA is rejected (for example, Basic Constraints not marked critical), reissue the CA instead. The SDK connection is not affected.",
+          "isRequired": false,
+          "format": "boolean",
           "isSecret": false
         },
         {

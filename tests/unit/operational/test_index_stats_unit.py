@@ -7,11 +7,6 @@ Covers:
 - get_index_stats filter-hierarchy validation and error propagation.
 - get_index_stats rejects Capella connections up front, before any cluster
   connection or REST call.
-- resolve_management_endpoints / resolve_query_endpoints: the SDK-reported
-  path (dedup, unusable entries, a ping limited to the resolver's own service
-  and bounded by ENDPOINT_PING_TIMEOUT_SECONDS, timed-out endpoints kept) and
-  the connection-string fallback (scheme to port, IPv6 bracketing, host-less
-  strings).
 - fetch_index_stats_from_rest_api's fan-out across several index nodes: one
   node per request, results kept apart, and a slow or absent node reported
   without discarding the rest.
@@ -19,25 +14,19 @@ Covers:
 
 from __future__ import annotations
 
-import json
-from datetime import timedelta
 from types import SimpleNamespace
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import pytest
-from couchbase.diagnostics import ServiceType
 
 from cb_mcp.tools.operational.index import get_index_stats
-from cb_mcp.utils.operational.constants import ENDPOINT_PING_TIMEOUT_SECONDS
 from cb_mcp.utils.operational.index_utils import (
     _parse_index_nodes,
     build_stats_path,
     fetch_index_stats_from_rest_api,
     format_stats_keyspace_part,
     parse_index_stats_key,
-    resolve_management_endpoints,
-    resolve_query_endpoints,
 )
 
 SETTINGS = {
@@ -385,53 +374,6 @@ class TestAlternateAddresses:
         assert nodes[0]["stats_urls"] == ["http://172.20.0.3:9102/api/v1/stats"]
 
 
-class TestResolveManagementEndpoints:
-    """The management port comes from the SDK, not from a constant.
-
-    The connection string carries a KV port (the SDK bootstraps over KV), so a
-    port-mapped cluster serves management somewhere the default cannot reach.
-    """
-
-    def test_uses_sdk_reported_endpoints(self):
-        """ping, not diagnostics: a freshly opened cluster has no management
-        socket yet, so diagnostics would report none and fall back to 8091."""
-        cluster = SimpleNamespace(
-            ping=lambda *a, **k: SimpleNamespace(
-                as_json=lambda: json.dumps(
-                    {
-                        "services": {
-                            "management": [
-                                {"remote": "127.0.0.1:19191"},
-                                {"remote": "127.0.0.1:19291"},
-                            ]
-                        }
-                    }
-                )
-            )
-        )
-        assert resolve_management_endpoints(cluster, "couchbase://127.0.0.1:19210") == [
-            "127.0.0.1:19191",
-            "127.0.0.1:19291",
-        ]
-
-    def test_falls_back_to_default_port_without_diagnostics(self):
-        cluster = SimpleNamespace(
-            ping=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no"))
-        )
-        assert resolve_management_endpoints(cluster, "couchbase://host1,host2") == [
-            "host1:8091",
-            "host2:8091",
-        ]
-
-    def test_tls_fallback_uses_the_tls_management_port(self):
-        cluster = SimpleNamespace(
-            ping=lambda *a, **k: SimpleNamespace(as_json=lambda: json.dumps({}))
-        )
-        assert resolve_management_endpoints(cluster, "couchbases://host1") == [
-            "host1:18091"
-        ]
-
-
 class TestFanOutAcrossIndexNodes:
     """fetch_index_stats_from_rest_api queries every index node, not one.
 
@@ -671,251 +613,6 @@ class TestFanOutAcrossIndexNodes:
         """Discovery finding nothing is its own error, reported up front."""
         with pytest.raises(RuntimeError, match="No index-service nodes"):
             self._fetch([], lambda _url: self._response())
-
-
-class TestEndpointResolversShareOneShape:
-    """The management and query resolvers are the same function twice over.
-
-    Both ping one service, dedup the remotes it reports, and otherwise fall
-    back to the connection string's hosts on a scheme-chosen default port.
-    They are parametrized together so a fix applied to one and forgotten in
-    the other fails here -- the duplication is in the source, so it has to be
-    in the test or only one copy stays honest.
-
-    ``TestResolveManagementEndpoints`` above already covers the happy path and
-    the TLS fallback for management; this class covers what neither resolver
-    had: the fallback's own edges, and every query-resolver case.
-    """
-
-    #: (resolver, service key in the ping report, plain port, TLS port)
-    RESOLVERS: ClassVar = [
-        pytest.param(
-            resolve_management_endpoints, "management", 8091, 18091, id="mgmt"
-        ),
-        pytest.param(resolve_query_endpoints, "query", 8093, 18093, id="query"),
-    ]
-
-    @staticmethod
-    def _cluster(report):
-        """A stand-in cluster whose ping returns *report* as JSON.
-
-        Pass ``None`` to make ping raise instead, which is the other way the
-        SDK can leave the resolver with nothing to go on.
-        """
-        if report is None:
-
-            def ping(*_args, **_kwargs):
-                raise RuntimeError("management service unreachable")
-        else:
-
-            def ping(*_args, **_kwargs):
-                return SimpleNamespace(as_json=lambda: json.dumps(report))
-
-        return SimpleNamespace(ping=ping)
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_plain_scheme_falls_back_to_the_plain_port(
-        self, resolver, service, plain, tls
-    ):
-        """The counterpart to the TLS fallback, pinned as its own subject.
-
-        The existing plain-port assertion rides along on the ping-raises test,
-        so a change to the scheme check would be reported as an exception-path
-        failure rather than as the port regression it is.
-        """
-        cluster = self._cluster({})
-        assert resolver(cluster, "couchbase://host1") == [f"host1:{plain}"]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_scheme_match_is_case_insensitive(self, resolver, service, plain, tls):
-        """The resolver lowercases before testing the scheme, so uppercase is TLS.
-
-        A connection string is not normalised before it reaches here, and URL
-        schemes are case-insensitive, so ``COUCHBASES://`` has to select the
-        TLS port like its lowercase spelling does.
-        """
-        cluster = self._cluster({})
-        assert resolver(cluster, "COUCHBASES://host1") == [f"host1:{tls}"]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_ipv6_host_is_rebracketed_in_the_fallback(
-        self, resolver, service, plain, tls
-    ):
-        """An IPv6 literal survives the strip-then-restore round trip.
-
-        ``extract_hosts_from_connection_string`` returns a hostname bare, so
-        ``[::1]`` arrives here as ``::1``; the result is going into a URL, so
-        ``_bracket_ipv6`` has to put the brackets back or the port reads as
-        another address group. Both halves are tested elsewhere -- this pins
-        their composition, which is where an unbracketed host would appear.
-        """
-        cluster = self._cluster({})
-        assert resolver(cluster, "couchbase://[::1]:11210") == [f"[::1]:{plain}"]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_ipv6_fallback_handles_several_hosts(self, resolver, service, plain, tls):
-        """Each host is bracketed on its own, including alongside a named one."""
-        cluster = self._cluster({})
-        assert resolver(
-            cluster, "couchbases://[2001:db8::1]:11207,node2.example.test:11207"
-        ) == [f"[2001:db8::1]:{tls}", f"node2.example.test:{tls}"]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_hostless_connection_string_yields_no_endpoints(
-        self, resolver, service, plain, tls
-    ):
-        """No hosts to fall back to means no endpoints -- not a bare port.
-
-        Formatting the default port with an empty host would produce
-        ``":8091"``, which reads as a usable endpoint and fails later as a
-        connection error pointing at the cluster rather than at the empty
-        connection string. Callers iterate the result, so [] surfaces as
-        "nothing to query" instead.
-        """
-        cluster = self._cluster({})
-        assert resolver(cluster, "couchbase://") == []
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_ping_failure_falls_back_rather_than_raising(
-        self, resolver, service, plain, tls
-    ):
-        """A ping that raises is caught and logged, not propagated.
-
-        The fallback exists precisely for the case where the SDK cannot say
-        where the service listens, so an unreachable service must degrade to
-        the default port rather than fail the caller's tool call.
-        """
-        cluster = self._cluster(None)
-        assert resolver(cluster, "couchbase://host1") == [f"host1:{plain}"]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_duplicate_remotes_are_reported_once(self, resolver, service, plain, tls):
-        """Ping can name the same remote twice; the caller fans out per node.
-
-        A duplicate would mean querying one node twice and reporting it as
-        two, which matters most for the query resolver -- /admin/vitals and
-        /admin/active_requests answer per node, so every entry returned here
-        becomes a separate request and a separate row.
-        """
-        cluster = self._cluster(
-            {
-                "services": {
-                    service: [
-                        {"remote": "10.0.1.11:9102"},
-                        {"remote": "10.0.1.11:9102"},
-                        {"remote": "10.0.1.12:9102"},
-                    ]
-                }
-            }
-        )
-        assert resolver(cluster, "couchbase://10.0.1.11") == [
-            "10.0.1.11:9102",
-            "10.0.1.12:9102",
-        ]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_entries_without_a_remote_are_skipped(self, resolver, service, plain, tls):
-        """An endpoint the SDK reports with no (or an empty) remote is unusable.
-
-        Keeping it would put None or "" into a URL; skipping it leaves the
-        endpoints the SDK could actually name, which is still better than
-        discarding the whole report and falling back.
-        """
-        cluster = self._cluster(
-            {
-                "services": {
-                    service: [
-                        {"remote": None},
-                        {"remote": ""},
-                        {"state": "ok"},
-                        {"remote": "10.0.1.12:9102"},
-                    ]
-                }
-            }
-        )
-        assert resolver(cluster, "couchbase://10.0.1.11") == ["10.0.1.12:9102"]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_report_without_usable_entries_falls_back(
-        self, resolver, service, plain, tls
-    ):
-        """A report whose every entry is unusable is as good as no report.
-
-        The fallback is guarded on the collected endpoints rather than on
-        whether the ping succeeded, so a service block that yields nothing
-        still reaches the connection string.
-        """
-        cluster = self._cluster({"services": {service: [{"remote": None}]}})
-        assert resolver(cluster, "couchbase://host1") == [f"host1:{plain}"]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_ping_is_limited_to_its_service_and_bounded(
-        self, resolver, service, plain, tls
-    ):
-        """The ping names only this resolver's service and carries the timeout.
-
-        Without the timeout, a node that is down but still in the cluster map
-        holds the ping for the SDK's full per-service timeout (120s under
-        wan_development) — the wait every REST-backed tool sat behind. The
-        shared stand-in discards its arguments, so this captures them.
-        """
-        calls = []
-
-        def ping(*args, **kwargs):
-            calls.append((args, kwargs))
-            return SimpleNamespace(as_json=lambda: json.dumps({}))
-
-        resolver(SimpleNamespace(ping=ping), "couchbase://host1")
-
-        assert len(calls) == 1
-        (ping_opts,), _ = calls[0]
-        assert list(ping_opts["service_types"]) == [ServiceType(service)]
-        assert ping_opts["timeout"] == timedelta(seconds=ENDPOINT_PING_TIMEOUT_SECONDS)
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_timed_out_endpoint_is_kept(self, resolver, service, plain, tls):
-        """An endpoint the bounded ping gave up on is still returned.
-
-        The ping only discovers addresses; whether a node answers is for the
-        caller's own request to find out and report. Dropping a "timeout"
-        entry would hide a slow-but-alive node and turn a partial answer into a
-        silently incomplete one.
-        """
-        cluster = self._cluster(
-            {
-                "services": {
-                    service: [
-                        {"remote": "10.0.1.11:9102", "state": "ok"},
-                        {"remote": "10.0.1.12:9102", "state": "timeout"},
-                    ]
-                }
-            }
-        )
-        assert resolver(cluster, "couchbase://10.0.1.11") == [
-            "10.0.1.11:9102",
-            "10.0.1.12:9102",
-        ]
-
-    @pytest.mark.parametrize(("resolver", "service", "plain", "tls"), RESOLVERS)
-    def test_other_services_in_the_report_are_ignored(
-        self, resolver, service, plain, tls
-    ):
-        """Only this resolver's own service block is read.
-
-        The ping is already limited to one service type, so a report carrying
-        another is not expected -- but reading the wrong block would silently
-        return the wrong ports, so the key lookup is pinned here.
-        """
-        other = "query" if service == "management" else "management"
-        cluster = self._cluster(
-            {
-                "services": {
-                    service: [{"remote": "10.0.1.11:9999"}],
-                    other: [{"remote": "10.0.1.11:1111"}],
-                }
-            }
-        )
-        assert resolver(cluster, "couchbase://10.0.1.11") == ["10.0.1.11:9999"]
 
 
 class TestNotHostedReporting:

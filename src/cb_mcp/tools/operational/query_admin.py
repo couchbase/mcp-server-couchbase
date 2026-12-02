@@ -22,7 +22,7 @@ from ...utils.operational.connection_string import (
     validate_connection_settings,
 )
 from ...utils.operational.context import get_cluster_connection
-from ...utils.operational.index_utils import resolve_query_endpoints
+from ...utils.operational.index_utils import get_cluster_topology
 from ...utils.responses import tool_error, tool_success
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.query_admin")
@@ -65,30 +65,38 @@ def get_cluster_query_vitals(ctx: Context, timeout: int = 30) -> dict[str, Any]:
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        endpoints = resolve_query_endpoints(
-            get_cluster_connection(ctx), connection_string
-        )
-        if not endpoints:
-            raise ValueError(
-                f"No query-service endpoints found for connection_string: "
-                f"{connection_string!r}"
-            )
+        for endpoints in get_cluster_topology(
+            get_cluster_connection(ctx),
+            connection_string,
+            "query",
+            verify_ssl,
+            auth,
+        ):
+            if not endpoints:
+                raise ValueError(
+                    f"No query-service endpoints found for connection_string: "
+                    f"{connection_string!r}"
+                )
 
-        vitals: dict[str, Any] = {}
-        unreachable_nodes: list[dict[str, str]] = []
-        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-            for endpoint in endpoints:
-                try:
-                    response = client.get(
-                        f"{protocol}://{endpoint}/admin/vitals",
-                        auth=auth,
-                    )
-                    response.raise_for_status()
-                    vitals[endpoint] = response.json()
-                except Exception as e:
-                    logger.warning(f"Failed to fetch query vitals from {endpoint}: {e}")
-                    unreachable_nodes.append({"node": endpoint, "error": str(e)})
+            vitals: dict[str, Any] = {}
+            unreachable_nodes: list[dict[str, str]] = []
+            with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+                for endpoint in endpoints:
+                    try:
+                        response = client.get(
+                            f"{protocol}://{endpoint}/admin/vitals",
+                            auth=auth,
+                        )
+                        response.raise_for_status()
+                        vitals[endpoint] = response.json()
+                    except Exception as e:
+                        logger.warning(
+                            f"Failed to fetch query vitals from {endpoint}: {e}"
+                        )
+                        unreachable_nodes.append({"node": endpoint, "error": str(e)})
 
+            if vitals:
+                break
         if not vitals:
             raise RuntimeError(
                 f"Failed to reach any query node in {endpoints}: {unreachable_nodes}"
@@ -155,42 +163,48 @@ def get_active_queries(ctx: Context, timeout: int = 30) -> dict[str, Any]:
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        endpoints = resolve_query_endpoints(
-            get_cluster_connection(ctx), connection_string
-        )
-        if not endpoints:
-            raise ValueError(
-                f"No query-service endpoints found for connection_string: "
-                f"{connection_string!r}"
-            )
+        for endpoints in get_cluster_topology(
+            get_cluster_connection(ctx),
+            connection_string,
+            "query",
+            verify_ssl,
+            auth,
+        ):
+            if not endpoints:
+                raise ValueError(
+                    f"No query-service endpoints found for connection_string: "
+                    f"{connection_string!r}"
+                )
 
-        active_requests: list[dict[str, Any]] = []
-        unreachable_nodes: list[dict[str, str]] = []
-        any_success = False
-        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-            for endpoint in endpoints:
-                try:
-                    response = client.get(
-                        f"{protocol}://{endpoint}/admin/active_requests",
-                        auth=auth,
-                    )
-                    response.raise_for_status()
-                    items = response.json()
-                    if not isinstance(items, list):
-                        raise ValueError(
-                            f"/admin/active_requests on {endpoint} returned "
-                            f"{type(items).__name__}, expected a list"
+            active_requests: list[dict[str, Any]] = []
+            unreachable_nodes: list[dict[str, str]] = []
+            any_success = False
+            with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+                for endpoint in endpoints:
+                    try:
+                        response = client.get(
+                            f"{protocol}://{endpoint}/admin/active_requests",
+                            auth=auth,
                         )
-                    for item in items:
-                        item.setdefault("node", endpoint)
-                    active_requests.extend(items)
-                    any_success = True
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to fetch active queries from {endpoint}: {e}"
-                    )
-                    unreachable_nodes.append({"node": endpoint, "error": str(e)})
+                        response.raise_for_status()
+                        items = response.json()
+                        if not isinstance(items, list):
+                            raise ValueError(
+                                f"/admin/active_requests on {endpoint} returned "
+                                f"{type(items).__name__}, expected a list"
+                            )
+                        for item in items:
+                            item.setdefault("node", endpoint)
+                        active_requests.extend(items)
+                        any_success = True
+                    except Exception as e:
+                        logger.warning(
+                            f"Failed to fetch active queries from {endpoint}: {e}"
+                        )
+                        unreachable_nodes.append({"node": endpoint, "error": str(e)})
 
+            if any_success:
+                break
         if not any_success:
             raise RuntimeError(
                 f"Failed to reach any query node in {endpoints}: {unreachable_nodes}"
@@ -258,39 +272,45 @@ def delete_active_query(
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        endpoints = resolve_query_endpoints(
-            get_cluster_connection(ctx), connection_string
-        )
-        if not endpoints:
-            raise ValueError(
-                f"No query-service endpoints found for connection_string: "
-                f"{connection_string!r}"
-            )
+        for endpoints in get_cluster_topology(
+            get_cluster_connection(ctx),
+            connection_string,
+            "query",
+            verify_ssl,
+            auth,
+        ):
+            if not endpoints:
+                raise ValueError(
+                    f"No query-service endpoints found for connection_string: "
+                    f"{connection_string!r}"
+                )
 
-        encoded_id = quote(request_id, safe="")
-        nodes: list[dict[str, Any]] = []
-        unreachable_nodes: list[dict[str, str]] = []
-        with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
-            for endpoint in endpoints:
-                try:
-                    response = client.delete(
-                        f"{protocol}://{endpoint}/admin/active_requests/{encoded_id}",
-                        auth=auth,
-                    )
-                    nodes.append(
-                        {
-                            "node": endpoint,
-                            "http_status": response.status_code,
-                            "body": response.text,
-                        }
-                    )
-                except Exception as e:
-                    logger.warning(
-                        f"Failed to reach {endpoint} while cancelling "
-                        f"{request_id!r}: {e}"
-                    )
-                    unreachable_nodes.append({"node": endpoint, "error": str(e)})
+            encoded_id = quote(request_id, safe="")
+            nodes: list[dict[str, Any]] = []
+            unreachable_nodes: list[dict[str, str]] = []
+            with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
+                for endpoint in endpoints:
+                    try:
+                        response = client.delete(
+                            f"{protocol}://{endpoint}/admin/active_requests/{encoded_id}",
+                            auth=auth,
+                        )
+                        nodes.append(
+                            {
+                                "node": endpoint,
+                                "http_status": response.status_code,
+                                "body": response.text,
+                            }
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            f"Failed to reach {endpoint} while cancelling "
+                            f"{request_id!r}: {e}"
+                        )
+                        unreachable_nodes.append({"node": endpoint, "error": str(e)})
 
+            if nodes:
+                break
         if not nodes:
             raise RuntimeError(
                 f"Failed to reach any query node in {endpoints}: {unreachable_nodes}"

@@ -21,17 +21,18 @@ MANAGEMENT_REST_PORT_TLS = 18091
 MANAGEMENT_REST_PORT_PLAIN = 8091
 INDEX_REST_PORT_TLS = 19102
 INDEX_REST_PORT_PLAIN = 9102
-QUERY_REST_PORT_TLS = 18093
-QUERY_REST_PORT_PLAIN = 8093
 
-#: Upper bound, in seconds, on the pings that discover service endpoints and
-#: that get_cluster_health_and_services reports. A
-#: node that is down but still in the cluster map refuses connections, and the
+#: Upper bound, in seconds, on the pings that get_cluster_health_and_services
+#: reports. A node that is down but still in the cluster map refuses connections, and the
 #: SDK retries those until the operation times out — without this bound that
 #: is the cluster's management/query timeout (120s under the wan_development
 #: profile). Healthy nodes answer well within it; a node that does not is
 #: reported with a "timeout" state rather than holding up the whole call.
 ENDPOINT_PING_TIMEOUT_SECONDS = 8
+
+#: How long to wait for one node to answer ``/pools/default/nodeServices`` before
+#: asking the next. Short, so a node that is down does not hold up the others.
+NODE_SERVICES_TIMEOUT_SECONDS = 8
 
 #: Durability levels accepted by the ``durability`` parameter of the write
 #: tools, mapped to the SDK enum. Exposed as strings because MCP tool

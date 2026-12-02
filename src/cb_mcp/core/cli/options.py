@@ -89,6 +89,14 @@ credential_options = compose(
         help="Path to the server trust store (CA certificate) file. The certificate at this path is used to verify the server certificate during the authentication process.",
     ),
     click.option(
+        "--strict-cert-validation",
+        "strict_cert_validation",
+        envvar="CB_STRICT_CERT_VALIDATION",
+        type=bool,
+        default=True,
+        help="Enforce strict X.509 validation (RFC 5280) of the server certificate chain on the REST calls. On by default. A private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later; the recommended fix is to reissue the CA. WARNING: setting this to false is NOT advisable and is entirely at your own risk, as it weakens TLS protection against forged certificates and man-in-the-middle attacks.",
+    ),
+    click.option(
         "--client-cert-path",
         "client_cert_path",
         envvar="CB_CLIENT_CERT_PATH",
