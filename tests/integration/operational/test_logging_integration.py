@@ -363,15 +363,15 @@ async def test_log_file_rotates_when_max_bytes_exceeded(tmp_path) -> None:
     """``RotatingFileHandler`` actually rotates once cumulative writes exceed
     ``--log-max-bytes``.
 
-    Drives a deterministic amount of log volume by calling a chatty tool many
-    times under ``--log-level DEBUG`` (each call triggers SDK and MCP records).
-    The byte budget is set deliberately small (1 KiB) so a handful of calls
-    is enough to trigger rotation of the per-level DEBUG file, but the loop
-    count is generous so the test isn't sensitive to small record-size shifts.
+    Tool calls log nothing, so the volume comes from restarts: each startup
+    appends the ~2 KB DEBUG env-info record. A handler never rolls an empty
+    file, so the first startup always leaves one oversized record behind and
+    the second startup's first write is what triggers the rollover. That does
+    not depend on which records the SDK emits at startup.
     """
     base_path = tmp_path / "main.log"
-    async with create_logging_test_session(
-        extra_args=[
+    await _restart_server_n_times(
+        [
             "--log-level",
             "DEBUG",
             "--log-sinks",
@@ -381,21 +381,16 @@ async def test_log_file_rotates_when_max_bytes_exceeded(tmp_path) -> None:
             "--log-max-bytes",
             "1024",
         ],
-    ) as session:
-        # Each tool call generates ~tens of bytes of DEBUG records; 40 iterations
-        # is generous given the 1 KiB cap on the per-level DEBUG file. Backup
-        # count defaults to 1 here (configurable via
-        # CB_MCP_LOG_RETENTION_BACKUP_COUNT), so a single .1 rollover is what we
-        # expect. Higher/zero counts are covered by the retention tests below.
-        for _ in range(40):
-            await session.call_tool("get_server_configuration_status", arguments={})
+        times=3,
+    )
 
-    # DEBUG is the highest-volume level (SDK + env-info + entry logs), so its
-    # per-level file is the one expected to roll over first.
+    # Backup count defaults to 1 here (configurable via
+    # CB_MCP_LOG_RETENTION_BACKUP_COUNT), so a single .1 rollover is what we
+    # expect. Higher/zero counts are covered by the retention tests below.
     debug_path = tmp_path / "main.debug.log"
     rotated = tmp_path / "main.debug.log.1"
     assert rotated.exists(), (
-        f"rotation never triggered after 40 tool calls at 1 KiB/file. "
+        f"rotation never triggered after 3 startups at 1 KiB/file. "
         f"main.debug.log size: "
         f"{debug_path.stat().st_size if debug_path.exists() else 'missing'}"
     )
