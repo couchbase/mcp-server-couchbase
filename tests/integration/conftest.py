@@ -144,11 +144,13 @@ async def _stdio_session(
         args=args,
         env=env,
     )
-    async with asyncio.timeout(DEFAULT_TIMEOUT):
-        async with stdio_client(params) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
-                yield session
+    async with (
+        asyncio.timeout(DEFAULT_TIMEOUT),
+        stdio_client(params) as (read_stream, write_stream),
+        ClientSession(read_stream, write_stream) as session,
+    ):
+        await session.initialize()
+        yield session
 
 
 @asynccontextmanager
@@ -179,15 +181,17 @@ async def streamable_http_session() -> AsyncIterator[ClientSession]:
             "MCP_SERVER_URL must be set when CB_MCP_TRANSPORT=http. "
             "CI sets this to e.g. http://127.0.0.1:8000/mcp after starting the server."
         )
-    async with asyncio.timeout(DEFAULT_TIMEOUT):
-        async with streamablehttp_client(url) as (
+    async with (
+        asyncio.timeout(DEFAULT_TIMEOUT),
+        streamablehttp_client(url) as (
             read_stream,
             write_stream,
             _get_session_id,
-        ):
-            async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
-                yield session
+        ),
+        ClientSession(read_stream, write_stream) as session,
+    ):
+        await session.initialize()
+        yield session
 
 
 @asynccontextmanager
@@ -203,11 +207,13 @@ async def _sse_session() -> AsyncIterator[ClientSession]:
             "MCP_SERVER_URL must be set when CB_MCP_TRANSPORT=sse. "
             "CI sets this to e.g. http://127.0.0.1:8000/sse after starting the server."
         )
-    async with asyncio.timeout(DEFAULT_TIMEOUT):
-        async with sse_client(url) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
-                yield session
+    async with (
+        asyncio.timeout(DEFAULT_TIMEOUT),
+        sse_client(url) as (read_stream, write_stream),
+        ClientSession(read_stream, write_stream) as session,
+    ):
+        await session.initialize()
+        yield session
 
 
 @asynccontextmanager
@@ -388,8 +394,10 @@ async def create_logging_test_session(
     if stderr_buffer is not None:
         client_kwargs["errlog"] = stderr_buffer
 
-    async with asyncio.timeout(DEFAULT_TIMEOUT):
-        async with stdio_client(params, **client_kwargs) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                await session.initialize()
-                yield session
+    async with (
+        asyncio.timeout(DEFAULT_TIMEOUT),
+        stdio_client(params, **client_kwargs) as (read_stream, write_stream),
+        ClientSession(read_stream, write_stream) as session,
+    ):
+        await session.initialize()
+        yield session
