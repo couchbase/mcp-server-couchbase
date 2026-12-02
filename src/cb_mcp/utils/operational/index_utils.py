@@ -300,7 +300,7 @@ def fetch_indexes_from_rest_api(
     timeout: int = 30,
     client_cert_path: str | None = None,
     client_key_path: str | None = None,
-    strict_cert_validation: bool = False,
+    strict_cert_validation: bool = True,
 ) -> list[dict[str, Any]]:
     """Fetch indexes from Couchbase Index Service REST API.
 
@@ -536,38 +536,51 @@ def _node_services(
     Any node answers for the whole cluster, and the answer names every node with
     its hostname, ports and services. The answer is cached; ``refresh`` asks again.
 
-    Only the connection string's first host is asked, by name, so TLS verification
-    sees the name on the certificate. Its management port is tried in this order,
-    stopping at the first that answers:
+    Nodes are asked by name, so TLS verification sees the name on the certificate,
+    one after another until one answers:
 
-    1. The standard port (8091, or 18091 for ``couchbases://``).
-    2. The ports the SDK reports for management, for a cluster that is port-mapped
-       or otherwise serves management elsewhere. Only asked once step 1 has failed.
+    1. Each host in the connection string, on the standard management port (8091,
+       or 18091 for ``couchbases://``).
+    2. Each of those hosts again, on the ports the SDK reports for management, for
+       a cluster that is port-mapped or otherwise serves management elsewhere. The
+       SDK is only asked once step 1 has failed.
+    3. On ``refresh``, the nodes the cached answer names, on the management port it
+       gave. The connection string's hosts may be the very nodes that left.
 
     Raises:
         ValueError: If the connection string names no host.
-        RuntimeError: If that host answers on none of those ports.
+        RuntimeError: If no node answers.
     """
-    if not refresh and cluster in _node_services_cache:
-        return _node_services_cache[cluster]
+    cached = _node_services_cache.get(cluster)
+    if not refresh and cached:
+        return cached
 
     hosts = extract_hosts_from_connection_string(connection_string)
     if not hosts:
         raise ValueError(f"No hosts found in connection_string: {connection_string!r}")
     is_tls = connection_string.lower().startswith("couchbases://")
     scheme = "https" if is_tls else "http"
-    seed = _bracket_ipv6(hosts[0])
 
-    def candidate_ports() -> Iterator[int]:
-        yield MANAGEMENT_REST_PORT_TLS if is_tls else MANAGEMENT_REST_PORT_PLAIN
-        yield from _sdk_management_ports(cluster)
+    def candidates() -> Iterator[tuple[str, int]]:
+        """``(host, management port)`` pairs, in the order they are tried."""
+        standard = MANAGEMENT_REST_PORT_TLS if is_tls else MANAGEMENT_REST_PORT_PLAIN
+        for host in hosts:
+            yield host, standard
+        for port in _sdk_management_ports(cluster):
+            for host in hosts:
+                yield host, port
+        if refresh and cached:
+            port_key = _SERVICE_PORT_KEYS["management"][is_tls]
+            for node in cached[0].get("nodesExt", []):
+                if node.get("hostname") and node.get("services", {}).get(port_key):
+                    yield node["hostname"], node["services"][port_key]
 
     errors: dict[str, str] = {}  # host:port -> why it did not answer
     with httpx.Client(
         verify=verify_ssl, timeout=NODE_SERVICES_TIMEOUT_SECONDS
     ) as client:
-        for port in candidate_ports():
-            endpoint = f"{seed}:{port}"
+        for host, port in candidates():
+            endpoint = f"{_bracket_ipv6(host)}:{port}"
             if endpoint in errors:
                 continue
             try:
@@ -579,7 +592,7 @@ def _node_services(
                 logger.warning(f"Could not get nodeServices from {endpoint}: {e}")
                 errors[endpoint] = str(e)
                 continue
-            answer = response.json(), hosts[0]
+            answer = response.json(), host
             _node_services_cache[cluster] = answer
             return answer
 
@@ -626,7 +639,7 @@ def _endpoints_for_service(
     return endpoints
 
 
-def endpoint_attempts(
+def get_cluster_topology(
     cluster: Any,
     connection_string: str,
     service: str,
@@ -639,7 +652,7 @@ def endpoint_attempts(
     Wrap a REST call in it. For a call any one node can answer, use ``one_node``,
     which makes each list a single node (the first that runs *service*)::
 
-        for endpoints in endpoint_attempts(cluster, cs, "management", verify_ssl, auth, one_node=True):
+        for endpoints in get_cluster_topology(cluster, cs, "management", verify_ssl, auth, one_node=True):
             host = endpoints[0]
             ...  # call it; return on success
         raise RuntimeError(...)
@@ -647,15 +660,16 @@ def endpoint_attempts(
     Without ``one_node`` each list holds every node that runs *service*, for calls
     that must ask them all (each answers only for itself)::
 
-        for endpoints in endpoint_attempts(cluster, cs, "query", verify_ssl, auth):
+        for endpoints in get_cluster_topology(cluster, cs, "query", verify_ssl, auth):
             for endpoint in endpoints:
                 ...  # collect; break once at least one answered
 
     * 1st list: the nodes in the cached ``nodeServices`` (fetched now on first use).
     * 2nd list: only produced if the caller comes back for it, which it does when
-      the first attempt failed. The cluster may have changed (a node replaced,
-      renamed or moved to other ports), so ``nodeServices`` is asked again and the
-      new list is yielded if it differs. That is the only retry.
+      the first attempt failed, whatever the failure. The cluster may have changed
+      (a node replaced, renamed or moved to other ports), so ``nodeServices`` is
+      asked again and its nodes are yielded, even if they are the same as before.
+      That is the only retry.
 
     It yields at least once, so ``endpoints`` can be used after the loop; an empty
     list means no node runs *service*. The endpoints use the nodes' hostnames, so TLS
@@ -690,9 +704,7 @@ def endpoint_attempts(
         logger.warning(f"Could not refresh the cluster's node list: {e}")
         return
 
-    second = endpoints_of(payload, reached_host)
-    if second != first or not first:
-        yield second
+    yield endpoints_of(payload, reached_host)
 
 
 def _parse_index_nodes(
@@ -776,7 +788,7 @@ def discover_index_nodes(
     ca_cert_path: str | None = None,
     client_cert_path: str | None = None,
     client_key_path: str | None = None,
-    strict_cert_validation: bool = False,
+    strict_cert_validation: bool = True,
     refresh: bool = False,
 ) -> list[dict[str, Any]]:
     """List the cluster's index-service nodes from the cached ``nodeServices``.
@@ -792,8 +804,7 @@ def discover_index_nodes(
 
     Raises:
         ValueError: If the connection string names no host.
-        RuntimeError: If the connection string's first host does not answer
-            ``nodeServices``.
+        RuntimeError: If no node answers ``nodeServices``.
     """
     is_tls = connection_string.lower().startswith("couchbases://")
     verify_ssl, auth = rest_client_auth(
@@ -834,7 +845,7 @@ def fetch_index_stats_from_rest_api(
     timeout: int = 30,
     client_cert_path: str | None = None,
     client_key_path: str | None = None,
-    strict_cert_validation: bool = False,
+    strict_cert_validation: bool = True,
 ) -> tuple[dict[str, dict[str, Any]], list[str], list[dict[str, str]]]:
     """Fetch per-index statistics from every index node in the cluster.
 
@@ -874,9 +885,9 @@ def fetch_index_stats_from_rest_api(
     per_node: dict[str, dict[str, Any]] = {}
     not_hosted: list[str] = []
     failures: list[dict[str, str]] = []
-    previous_nodes = None
-    # The cached node list first; if no node answered, the topology may have
-    # changed, so ask the cluster once more and retry only if the list differs.
+    nodes: list[dict[str, Any]] = []
+    # The cached node list first; if no node answered, whatever the reason, ask
+    # the cluster for its nodes again and try once more.
     for refresh in (False, True):
         nodes = discover_index_nodes(
             cluster,
@@ -889,9 +900,6 @@ def fetch_index_stats_from_rest_api(
             strict_cert_validation=strict_cert_validation,
             refresh=refresh,
         )
-        if refresh and nodes == previous_nodes:
-            break
-        previous_nodes = nodes
         per_node, not_hosted, failures = {}, [], []
         with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
             for node in nodes:
@@ -925,7 +933,7 @@ def fetch_index_stats_from_rest_api(
         if per_node or not_hosted:
             break
 
-    if not previous_nodes:
+    if not nodes:
         raise RuntimeError(
             "No index-service nodes found in the cluster — nothing to query for "
             "index statistics."

@@ -224,15 +224,15 @@ class TestRestClientAuth:
     @pytest.mark.parametrize(
         ("setting", "strict"),
         [
-            ({}, False),
+            ({}, True),
             ({"strict_cert_validation": False}, False),
             ({"strict_cert_validation": True}, True),
         ],
     )
-    def test_strict_validation_is_off_unless_turned_on(
+    def test_strict_validation_is_on_unless_turned_off(
         self, setting: dict[str, bool], strict: bool
     ) -> None:
-        """Python 3.13's default context is strict; only the setting decides here."""
+        """Whatever the Python version's default context is, only the setting decides."""
         context = ssl.create_default_context()
         context.verify_flags |= ssl.VERIFY_X509_STRICT  # as on Python 3.13
         with patch(
@@ -562,11 +562,11 @@ class TestStrictCertValidationAgainstARealServer:
         with httpx.Client(verify=verify) as client:
             return client.get(f"https://127.0.0.1:{port}/", auth=auth)
 
-    def test_accepted_by_default(self, server) -> None:
-        port, ca_path = server
-        assert self._get(port, ca_path).status_code == 200
-
-    def test_rejected_when_strict_validation_is_turned_on(self, server) -> None:
+    def test_rejected_by_default(self, server) -> None:
         port, ca_path = server
         with pytest.raises(httpx.ConnectError, match="not marked critical"):
-            self._get(port, ca_path, strict_cert_validation=True)
+            self._get(port, ca_path)
+
+    def test_accepted_when_strict_validation_is_turned_off(self, server) -> None:
+        port, ca_path = server
+        assert self._get(port, ca_path, strict_cert_validation=False).status_code == 200

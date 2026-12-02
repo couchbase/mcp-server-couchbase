@@ -4,9 +4,13 @@ The REST tools used to take their addresses from the SDK's ``ping``, which
 reports only the IP each node was reached on. Against a certificate with DNS
 SANs only, TLS host-name verification then fails. They now ask
 ``/pools/default/nodeServices`` — which names every node and its ports — once,
-cache the answer, and ask again (once) only when none of the cached nodes
-answered. ``ping`` is no longer used at all: if no node answers
-``nodeServices``, the call fails.
+cache the answer, and ask again (once) whenever the first attempt failed,
+even if the refreshed answer names the same nodes. Every host in the connection
+string is asked in turn, and on a refresh the nodes of the cached answer are
+asked too, since the connection string's hosts may be the very nodes that left.
+The SDK's ``ping`` is only consulted, for port-mapped clusters, once the
+standard management port has failed everywhere. If no node answers
+``nodeServices``, the call fails naming every endpoint tried.
 
 The payload below is trimmed from a real 3-node 8.0.3 cluster where every node
 has its own hostname and its own ports, and cb2/cb3 run different services.
@@ -25,7 +29,7 @@ import pytest
 from cb_mcp.utils.operational import index_utils
 from cb_mcp.utils.operational.index_utils import (
     _endpoints_for_service,
-    endpoint_attempts,
+    get_cluster_topology,
 )
 
 NODE_SERVICES = {
@@ -149,7 +153,10 @@ class TestServiceEndpoints:
 
 
 class _FakeHttpx:
-    """Stands in for ``httpx.Client``: ``routes`` maps a URL to a payload or an exception."""
+    """Stands in for ``httpx.Client``: ``routes`` maps a URL to a payload or an exception.
+
+    A URL with no route refuses the connection.
+    """
 
     def __init__(self, routes):
         self.routes = routes
@@ -166,7 +173,7 @@ class _FakeHttpx:
 
     def get(self, url, auth=None):
         self.requested.append(url)
-        outcome = self.routes[url]
+        outcome = self.routes.get(url, httpx.ConnectError(f"no route to {url}"))
         if isinstance(outcome, Exception):
             raise outcome
         return SimpleNamespace(raise_for_status=lambda: None, json=lambda: outcome)
@@ -201,7 +208,7 @@ def cluster():
 def _iterate(
     cluster, connection_string="couchbase://cb1.test.local", service="management"
 ):
-    return endpoint_attempts(cluster, connection_string, service, True, None)
+    return get_cluster_topology(cluster, connection_string, service, True, None)
 
 
 class TestIterServiceEndpoints:
@@ -274,15 +281,17 @@ class TestIterServiceEndpoints:
         assert refreshed == ["cb9.test.local:9000"]
         assert len(fake.requested) == 2
 
-    def test_refresh_that_finds_the_same_nodes_yields_nothing_more(self, cluster):
+    def test_refresh_that_finds_the_same_nodes_yields_them_again(self, cluster):
+        """Whatever the failure was (a timeout, a 5xx), the nodes get one more try."""
         fake = _FakeHttpx({self.BOOTSTRAP: NODE_SERVICES})
         with patch.object(index_utils.httpx, "Client", fake):
             next(_iterate(cluster))
             gen = _iterate(cluster)
-            next(gen)
+            cached = next(gen)
+            again = next(gen)
             with pytest.raises(StopIteration):
-                next(gen)
-        # It did ask, but retrying the same nodes would only repeat the timeouts.
+                next(gen)  # still only one retry
+        assert again == cached
         assert len(fake.requested) == 2
 
     def test_an_empty_cached_list_refreshes_straight_away(self, cluster):
@@ -314,18 +323,37 @@ class TestIterServiceEndpoints:
             next(_iterate(cluster))
         assert fake.requested == [self.BOOTSTRAP]
 
-    def test_only_the_connection_strings_first_host_is_ever_asked(self, cluster):
-        """No hunting for another node: the first host answers, or the refresh
-        stops (the tool then reports the failure it already saw)."""
+    def test_a_later_connection_string_host_answers_when_the_first_is_down(
+        self, cluster
+    ):
+        second = "http://cb2.test.local:8091/pools/default/nodeServices"
+        fake = _FakeHttpx(
+            {self.BOOTSTRAP: httpx.ConnectError("down"), second: NODE_SERVICES}
+        )
+        with patch.object(index_utils.httpx, "Client", fake):
+            first = next(_iterate(cluster, "couchbase://cb1.test.local,cb2.test.local"))
+        assert fake.requested == [self.BOOTSTRAP, second]
+        assert first[0] == "cb1.test.local:8091"
+        assert index_utils._node_services_cache[cluster][1] == "cb2.test.local"
+        assert cluster.pinged == 0  # the standard port answered, so no ping
+
+    def test_refresh_falls_back_to_the_nodes_of_the_cached_answer(self, cluster):
+        """The connection string's host is gone, but the cluster still has nodes
+        that know the new topology; they are asked at the management port the
+        cached answer gave."""
+        survivors = {"nodesExt": NODE_SERVICES["nodesExt"][1:]}
+        cb2 = "http://cb2.test.local:8191/pools/default/nodeServices"
         fake = _FakeHttpx({self.BOOTSTRAP: NODE_SERVICES})
         with patch.object(index_utils.httpx, "Client", fake):
-            next(_iterate(cluster, "couchbase://cb1.test.local,cb2.test.local"))
-            gen = _iterate(cluster, "couchbase://cb1.test.local,cb2.test.local")
+            next(_iterate(cluster))  # first boot fills the cache
+            gen = _iterate(cluster)
             next(gen)
-            fake.routes[self.BOOTSTRAP] = httpx.ConnectError("down")
-            with pytest.raises(StopIteration):
-                next(gen)
-        assert set(fake.requested) == {self.BOOTSTRAP}
+            fake.routes[self.BOOTSTRAP] = httpx.ConnectError("decommissioned")
+            fake.routes[cb2] = survivors
+            refreshed = next(gen)
+        assert fake.requested[1:] == [self.BOOTSTRAP, cb2]
+        assert refreshed == ["cb2.test.local:8191", "cb3.test.local:8291"]
+        assert index_utils._node_services_cache[cluster][1] == "cb2.test.local"
 
     def test_clusters_with_the_same_connection_string_do_not_share_an_entry(
         self, cluster
@@ -409,6 +437,33 @@ class TestIterServiceEndpoints:
         assert "cb1.test.local:8091" in str(exc.value)
         assert "cb1.test.local:19191" in str(exc.value)
 
+    def test_the_error_lists_every_endpoint_tried(self):
+        """Connection-string hosts on the standard port, then on the SDK's ports,
+        then (on a refresh) the nodes of the cached answer."""
+        cluster = _FakeCluster(["127.0.0.1:19191"])
+        connection_string = "couchbase://cb1.test.local,cb2.test.local"
+        fake = _FakeHttpx({self.BOOTSTRAP: NODE_SERVICES})
+        with patch.object(index_utils.httpx, "Client", fake):
+            next(_iterate(cluster, connection_string))  # fills the cache
+            fake.routes.clear()  # everything refuses from here on
+            with pytest.raises(RuntimeError) as exc:
+                index_utils._node_services(
+                    cluster, connection_string, True, None, refresh=True
+                )
+        message = str(exc.value)
+        for endpoint in (
+            "cb1.test.local:8091",
+            "cb2.test.local:8091",
+            "cb1.test.local:19191",
+            "cb2.test.local:19191",
+            "cb2.test.local:8191",
+            "cb3.test.local:8291",
+        ):
+            assert endpoint in message
+        # cb1:8091 is also the cached answer's own port for cb1, but asked once
+        # in the refresh (the first request was the one that filled the cache).
+        assert fake.requested.count(self.BOOTSTRAP) == 2
+
     def test_a_failing_sdk_ping_does_not_hide_the_standard_port_failure(self):
         class BrokenPing(_FakeCluster):
             def ping(self, *args, **kwargs):
@@ -438,7 +493,7 @@ class TestIterServiceEndpoints:
         fake = _FakeHttpx({self.BOOTSTRAP: NODE_SERVICES})
         with patch.object(index_utils.httpx, "Client", fake):
             first = next(
-                endpoint_attempts(
+                get_cluster_topology(
                     cluster,
                     "couchbase://cb1.test.local",
                     "query",
@@ -450,14 +505,14 @@ class TestIterServiceEndpoints:
         # cb2 runs no query service, so the first node that does is cb1.
         assert first == ["cb1.test.local:8093"]
 
-    def test_one_node_mode_does_not_retry_the_same_node(self, cluster):
-        """A refresh that still picks the same node would only repeat the failure."""
+    def test_one_node_mode_retries_the_same_node_after_a_refresh(self, cluster):
+        """The failure may have been transient, so the same node is tried once more."""
         other_order = {
             "nodesExt": [*NODE_SERVICES["nodesExt"][:1], *NODE_SERVICES["nodesExt"][2:]]
         }
         fake = _FakeHttpx({self.BOOTSTRAP: NODE_SERVICES})
         with patch.object(index_utils.httpx, "Client", fake):
-            attempts = lambda: endpoint_attempts(  # noqa: E731
+            attempts = lambda: get_cluster_topology(  # noqa: E731
                 cluster,
                 "couchbase://cb1.test.local",
                 "management",
@@ -469,6 +524,7 @@ class TestIterServiceEndpoints:
             gen = attempts()
             assert next(gen) == ["cb1.test.local:8091"]
             fake.routes[self.BOOTSTRAP] = other_order  # cb2 left; cb1 is still first
+            assert next(gen) == ["cb1.test.local:8091"]
             with pytest.raises(StopIteration):
                 next(gen)
 

@@ -22,7 +22,7 @@ from ...utils.operational.connection_string import (
     validate_connection_settings,
 )
 from ...utils.operational.context import get_cluster_connection
-from ...utils.operational.index_utils import endpoint_attempts
+from ...utils.operational.index_utils import get_cluster_topology
 from ...utils.responses import tool_error, tool_success
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.query_admin")
@@ -65,7 +65,7 @@ def get_cluster_query_vitals(ctx: Context, timeout: int = 30) -> dict[str, Any]:
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        for endpoints in endpoint_attempts(
+        for endpoints in get_cluster_topology(
             get_cluster_connection(ctx),
             connection_string,
             "query",
@@ -163,7 +163,7 @@ def get_active_queries(ctx: Context, timeout: int = 30) -> dict[str, Any]:
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        for endpoints in endpoint_attempts(
+        for endpoints in get_cluster_topology(
             get_cluster_connection(ctx),
             connection_string,
             "query",
@@ -272,7 +272,7 @@ def delete_active_query(
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
         verify_ssl, auth = rest_client_auth(settings)
-        for endpoints in endpoint_attempts(
+        for endpoints in get_cluster_topology(
             get_cluster_connection(ctx),
             connection_string,
             "query",

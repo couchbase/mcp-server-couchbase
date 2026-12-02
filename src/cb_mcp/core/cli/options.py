@@ -93,8 +93,8 @@ credential_options = compose(
         "strict_cert_validation",
         envvar="CB_STRICT_CERT_VALIDATION",
         type=bool,
-        default=False,
-        help="Enforce strict X.509 validation (RFC 5280) of the server certificate chain on the REST calls. Off by default, which matches Python before 3.13; turn it on if your CA certificates are fully RFC 5280 compliant. With it on, a private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later.",
+        default=True,
+        help="Enforce strict X.509 validation (RFC 5280) of the server certificate chain on the REST calls. On by default. A private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later; the recommended fix is to reissue the CA. WARNING: setting this to false is NOT advisable and is entirely at your own risk, as it weakens TLS protection against forged certificates and man-in-the-middle attacks.",
     ),
     click.option(
         "--client-cert-path",

@@ -159,7 +159,7 @@ Use **either** a username and password **or** a client certificate (mTLS). If bo
 | `CB_USERNAME` / `CB_PASSWORD` | `--username` / `--password` | Basic authentication |
 | `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | `--client-cert-path` / `--client-key-path` | mTLS authentication |
 | `CB_CA_CERT_PATH` | `--ca-cert-path` | Root certificate for a self-signed/untrusted server certificate (not needed for Capella) |
-| `CB_STRICT_CERT_VALIDATION` | `--strict-cert-validation` | Turn on strict X.509 validation of the server certificate for the REST-based tools. Off by default (see [Strict certificate validation](#strict-certificate-validation)) |
+| `CB_STRICT_CERT_VALIDATION` | `--strict-cert-validation` | Strict X.509 validation of the server certificate for the REST-based tools. On by default; `false` relaxes it, **which is not advisable and is at your own risk** (see [Strict certificate validation](#strict-certificate-validation)) |
 
 <details>
 <summary>mTLS example</summary>
@@ -186,7 +186,12 @@ Use **either** a username and password **or** a client certificate (mTLS). If bo
 
 Python 3.13 made strict X.509 validation (RFC 5280) the default for TLS clients. A private CA whose Basic Constraints extension is not marked critical fails that check with `Basic Constraints of CA cert not marked critical`. The Couchbase SDK connection accepts such a CA, so only the tools that call Couchbase's REST endpoints are affected.
 
-Strict validation is therefore **off by default** for those REST calls, which matches Python 3.12 and earlier. The server certificate chain and the host name are still verified. Set `CB_STRICT_CERT_VALIDATION=true` (or pass `--strict-cert-validation`) to turn it on once your CA certificates are fully RFC 5280 compliant.
+Strict validation is therefore **on by default** for those REST calls, on every Python version. **The recommended fix for a rejected CA is to reissue it with Basic Constraints marked critical**, not to turn validation off.
+
+> [!WARNING]
+> **Turning strict certificate validation off is NOT advisable, and you do so entirely at your own risk.**
+>
+> Setting `CB_STRICT_CERT_VALIDATION=false` (or `--strict-cert-validation=false`) makes the REST-based tools accept certificate chains that fail the strict RFC 5280 checks, which weakens the protection TLS gives against forged or malformed certificates and man-in-the-middle attacks. The server certificate chain and the host name are still verified, but nothing else is promised. Couchbase does not recommend this setting and cannot vouch for the security of a deployment that uses it. Only turn it off as a short-term workaround, on a network you trust, while you replace the non-compliant CA.
 
 ### Operational Tools
 
@@ -348,7 +353,7 @@ The [Operational Insights server](#operational-insights-server) accepts the same
 | `CB_CLIENT_CERT_PATH` | `--client-cert-path` | Path to the client certificate file for mTLS authentication | **Required if using mTLS (or Username and Password required)** |
 | `CB_CLIENT_KEY_PATH` | `--client-key-path` | Path to the client key file for mTLS authentication | **Required if using mTLS (or Username and Password required)** |
 | `CB_CA_CERT_PATH` | `--ca-cert-path` | Path to server root certificate for TLS if server is configured with a self-signed/untrusted certificate. This will not be required if you are connecting to Capella | |
-| `CB_STRICT_CERT_VALIDATION` | `--strict-cert-validation` | Strict X.509 validation (RFC 5280) of the server certificate for the REST-based tools. See [Strict certificate validation](#strict-certificate-validation) | `false` |
+| `CB_STRICT_CERT_VALIDATION` | `--strict-cert-validation` | Strict X.509 validation (RFC 5280) of the server certificate for the REST-based tools. **Setting it to `false` is not advisable and is at your own risk.** See [Strict certificate validation](#strict-certificate-validation) | `true` |
 | `CB_MCP_READ_ONLY_MODE` | `--read-only-mode` | Prevent all data modifications (KV, Query, scope/collection management, index management, and FTS index management). When enabled, write tools are not loaded. | `true` |
 | `CB_MCP_TRANSPORT` | `--transport` | Transport mode: `stdio`, `http` | `stdio` |
 | `CB_MCP_HOST` | `--host` | Host for the HTTP transport mode | `127.0.0.1` |

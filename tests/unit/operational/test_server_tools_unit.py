@@ -544,7 +544,9 @@ class TestGetClusterMetrics:
         resolved = ["localhost:8091"] if endpoints is None else endpoints
         return patch.multiple(
             "cb_mcp.tools.operational.server",
-            endpoint_attempts=MagicMock(side_effect=lambda *a, **k: iter([resolved])),
+            get_cluster_topology=MagicMock(
+                side_effect=lambda *a, **k: iter([resolved])
+            ),
             get_cluster_connection=MagicMock(return_value=MagicMock()),
         )
 
@@ -1139,7 +1141,9 @@ class TestGetClusterHealthSnapshot:
         resolved = ["localhost:8091"] if endpoints is None else endpoints
         return patch.multiple(
             "cb_mcp.tools.operational.server",
-            endpoint_attempts=MagicMock(side_effect=lambda *a, **k: iter([resolved])),
+            get_cluster_topology=MagicMock(
+                side_effect=lambda *a, **k: iter([resolved])
+            ),
             get_cluster_connection=MagicMock(return_value=MagicMock()),
         )
 
@@ -1369,7 +1373,9 @@ class TestGetClusterSystemEvents:
         resolved = ["localhost:8091"] if endpoints is None else endpoints
         return patch.multiple(
             "cb_mcp.tools.operational.server",
-            endpoint_attempts=MagicMock(side_effect=lambda *a, **k: iter([resolved])),
+            get_cluster_topology=MagicMock(
+                side_effect=lambda *a, **k: iter([resolved])
+            ),
             get_cluster_connection=MagicMock(return_value=MagicMock()),
         )
 

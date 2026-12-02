@@ -37,7 +37,7 @@ from ...utils.operational.connection_string import (
 )
 from ...utils.operational.constants import ENDPOINT_PING_TIMEOUT_SECONDS
 from ...utils.operational.context import get_cluster_connection
-from ...utils.operational.index_utils import endpoint_attempts
+from ...utils.operational.index_utils import get_cluster_topology
 from .query import run_cluster_query
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.server")
@@ -239,7 +239,7 @@ def get_bucket_config(
 
         # One node, not all: bucket config is tracked cluster-wide and every node
         # relays the same answer, so the call goes to one node and sticks to it (see
-        # endpoint_attempts for the single refresh-and-retry). Same reasoning as
+        # get_cluster_topology for the single refresh-and-retry). Same reasoning as
         # get_cluster_tasks.
         # Verified against a real 3-node 7.6 cluster (including mid-rebalance): bucket
         # list/config and the raw vBucketServerMap were identical from every node, down
@@ -250,7 +250,7 @@ def get_bucket_config(
         # resolves to a DNS/SRV record backed by a rotating node set rather than fixed,
         # verified cluster members.
         last_error: Exception | None = None
-        for endpoints in endpoint_attempts(
+        for endpoints in get_cluster_topology(
             get_cluster_connection(ctx),
             connection_string,
             "management",
@@ -518,7 +518,7 @@ def get_cluster_metrics(
         # The answer is cached, and refreshed once if none of the nodes respond.
         # One node, not all: stats/range answers for the whole cluster from any node.
         last_error: Exception | None = None
-        for endpoints in endpoint_attempts(
+        for endpoints in get_cluster_topology(
             get_cluster_connection(ctx),
             connection_string,
             "management",
@@ -613,7 +613,7 @@ def get_cluster_tasks(ctx: Context, timeout: int = 30) -> list[dict[str, Any]]:
         # (Contrast fetch_index_stats_from_rest_api, which must visit every index node
         # because each one knows only its own indexes.)
         last_error: Exception | None = None
-        for endpoints in endpoint_attempts(
+        for endpoints in get_cluster_topology(
             get_cluster_connection(ctx),
             connection_string,
             "management",
@@ -704,7 +704,7 @@ def get_cluster_health_snapshot(ctx: Context, timeout: int = 30) -> dict[str, An
         # One node, not all: every node relays the whole cluster's topology, so any one
         # node gives the complete picture.
         last_error: Exception | None = None
-        for endpoints in endpoint_attempts(
+        for endpoints in get_cluster_topology(
             get_cluster_connection(ctx),
             connection_string,
             "management",
@@ -968,7 +968,7 @@ def get_cluster_system_events(
         # The answer is cached, and refreshed once if none of the nodes respond.
         # One node, not all
         last_error: Exception | None = None
-        for endpoints in endpoint_attempts(
+        for endpoints in get_cluster_topology(
             get_cluster_connection(ctx),
             connection_string,
             "management",

@@ -221,7 +221,7 @@ def rest_client_auth(
 
     For TLS the returned ``verify`` is a ready-made ``SSLContext`` trusting the
     CA that ``determine_ssl_verification`` picks, with strict X.509 validation
-    set by ``strict_cert_validation`` (off unless the operator turned it on).
+    set by ``strict_cert_validation`` (on unless the operator turned it off).
     Python 3.13 turned ``VERIFY_X509_STRICT`` on in
     ``ssl.create_default_context``; it rejects a private CA whose Basic
     Constraints extension is not marked critical, which the SDK connection
@@ -248,7 +248,7 @@ def rest_client_auth(
         context = ssl.create_default_context(cafile=verify)
     else:
         context = httpx.create_ssl_context(verify=verify)
-    if settings.get("strict_cert_validation"):
+    if settings.get("strict_cert_validation", True):
         context.verify_flags |= ssl.VERIFY_X509_STRICT
     else:
         context.verify_flags &= ~ssl.VERIFY_X509_STRICT

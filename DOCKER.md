@@ -112,7 +112,7 @@ The most common variables are below. Every option — including logging rotation
 | `CB_USERNAME` / `CB_PASSWORD` | Basic authentication | Required, unless using mTLS |
 | `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | mTLS authentication (used instead of username/password when set). Works for every tool, including those that call Couchbase's REST endpoints. Needs a `couchbases://` connection string | |
 | `CB_CA_CERT_PATH` | Root certificate for a self-signed/untrusted server certificate | |
-| `CB_STRICT_CERT_VALIDATION` | Strict X.509 validation of the server certificate for the REST-based tools. Leave off unless your CA certificates are fully RFC 5280 compliant: with it on, a private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later (the official image) | `false` |
+| `CB_STRICT_CERT_VALIDATION` | Strict X.509 validation of the server certificate for the REST-based tools. On by default. A private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later (the official image); the recommended fix is to reissue the CA. **⚠️ WARNING: setting this to `false` is NOT advisable and is entirely at your own risk** (it weakens TLS protection against forged certificates and man-in-the-middle attacks) | `true` |
 | `CB_MCP_READ_ONLY_MODE` | When `true`, write tools are not loaded and modifying SQL++ is blocked | `true` |
 | `CB_MCP_TRANSPORT` | `stdio` or `http` | `stdio` |
 | `CB_MCP_HOST` | Bind address for HTTP — set `0.0.0.0` in containers | `127.0.0.1` |
