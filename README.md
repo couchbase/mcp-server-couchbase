@@ -157,7 +157,7 @@ Use **either** a username and password **or** a client certificate (mTLS). If bo
 | --- | --- | --- |
 | `CB_CONNECTION_STRING` | `--connection-string` | Connection string to the cluster. **Required** |
 | `CB_USERNAME` / `CB_PASSWORD` | `--username` / `--password` | Basic authentication |
-| `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | `--client-cert-path` / `--client-key-path` | mTLS authentication |
+| `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | `--client-cert-path` / `--client-key-path` | mTLS authentication. The key must be unencrypted; passphrase-protected keys are not supported |
 | `CB_CA_CERT_PATH` | `--ca-cert-path` | Root certificate for a self-signed/untrusted server certificate (not needed for Capella) |
 | `CB_TLS_DISABLE_X509_STRICT` | `--disable-x509-strict` | Turns off only the strict X.509 check of the server certificate for the REST-based tools. Strict checking is on by default; disabling it, **which is not advisable and is at your own risk**, is a short-term workaround (see [Strict X.509 validation](#strict-x509-validation)) |
 
