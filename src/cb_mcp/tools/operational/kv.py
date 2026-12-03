@@ -35,7 +35,7 @@ from ...utils.operational.cas_utils import with_cas as add_cas
 from ...utils.operational.connection import connect_to_bucket, format_keyspace
 from ...utils.operational.context import get_cluster_connection
 from ...utils.operational.kv_utils import expiry_info, kv_error, sdk_kv_options
-from ...utils.responses import tool_error, tool_success
+from ...utils.responses import error_message, tool_error, tool_success
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.kv")
 
@@ -559,7 +559,7 @@ def _lookup_expiry(result: Any, index: int) -> dict[str, Any] | None:
     try:
         return expiry_info(result.content_as[int](index))
     except CouchbaseException as e:
-        return {"error": str(e)}
+        return {"error": error_message(e)}
 
 
 def lookup_subdocument(
@@ -671,7 +671,7 @@ def lookup_subdocument(
         logger.error(
             f"Error performing sub-document lookup in {keyspace}: {e}", exc_info=True
         )
-        return {"error": str(e)}
+        return {"error": error_message(e)}
 
     response: dict[str, Any] = {}
     for index, (op, path) in enumerate(spec_meta):
@@ -684,7 +684,7 @@ def lookup_subdocument(
                 # JSON type it is (get), or the element count (count).
                 bucket_for_op[path] = {"value": result.content_as[lambda v: v](index)}
         except CouchbaseException as e:
-            bucket_for_op[path] = {"error": str(e)}
+            bucket_for_op[path] = {"error": error_message(e)}
 
     if with_expiry:
         response["expiry"] = _lookup_expiry(result, expiry_index)
@@ -755,12 +755,11 @@ def _mutation_options(
     if the document is missing, no revision guard, cluster-default durability) is
     untouched.
 
-    A CAS names the revision of an EXISTING document, and store_semantics "INSERT"
-    creates the document and fails if one is already there, so the two cannot be
-    combined: there is no existing revision to compare against. That is rejected
-    here, before anything reaches the cluster. A CAS with the default semantics or
-    with "UPSERT" is allowed (with "UPSERT" the guard applies when the document
-    exists).
+    A CAS names the revision of an EXISTING document. store_semantics "INSERT" and
+    "UPSERT" may create the document, and the SDK refuses a CAS on such a mutation
+    client-side (InvalidArgumentException with no server status), so both
+    combinations are rejected here with a clear message before anything reaches the
+    cluster. A CAS with the default semantics is allowed.
     """
     semantics = None
     if store_semantics is not None:
@@ -770,12 +769,15 @@ def _mutation_options(
                 f"store_semantics must be one of {sorted(STORE_SEMANTICS)}; "
                 f"got {store_semantics!r}"
             )
-        if cas is not None and semantics == StoreSemantics.INSERT:
+        if cas is not None and semantics in (
+            StoreSemantics.INSERT,
+            StoreSemantics.UPSERT,
+        ):
+            name = "INSERT" if semantics == StoreSemantics.INSERT else "UPSERT"
             raise ValueError(
-                'cas cannot be combined with store_semantics "INSERT": INSERT '
-                "creates the document, so there is no existing revision to compare "
-                'the cas against. Omit cas, or use store_semantics "UPSERT" or the '
-                "default."
+                f'cas cannot be combined with store_semantics "{name}": the SDK '
+                f"rejects a CAS on a mutation that may create the document. Omit "
+                f"cas, or omit store_semantics to guard an existing document."
             )
     options = add_cas_option(
         sdk_kv_options(MutateInOptions, durability, expiry_seconds, preserve_expiry),
@@ -857,26 +859,29 @@ def mutate_subdocument(
     applies to the whole resulting document revision, not to individual paths.
 
     expiry_seconds: time-to-live in seconds, after which the document is deleted
-    automatically. 0 means no expiry. Omitting it leaves the document's existing
-    TTL unchanged.
+    automatically. 0 means no expiry. IMPORTANT: a mutation resets the document's
+    expiry either way - omitting this parameter clears any TTL the document already
+    had, it does not preserve it. Pass preserve_expiry=True to keep an existing TTL.
 
-    preserve_expiry: if True, keeps the document's existing TTL. A sub-document
-    mutation does not reset expiry on its own, so this matters mainly for callers
-    who want it stated explicitly. Cannot be combined with expiry_seconds.
+    preserve_expiry: if True, keeps the document's existing TTL through this
+    mutation instead of clearing it. Use it to change content without disturbing an
+    expiry set earlier. Cannot be combined with expiry_seconds.
 
     cas: the exact document revision this mutation is allowed to act on, as the
     decimal string returned by get_document_by_id(with_cas=True) or
     lookup_subdocument(with_cas=True). If the document changed since that read,
     the whole call FAILS with code "cas_mismatch" and nothing is applied: re-read,
     recompute and retry with the new cas. Omit it to mutate unconditionally.
-    cas cannot be combined with store_semantics "INSERT" (there is no existing revision
-    to compare against); that call is rejected before it reaches the cluster.
+    cas cannot be combined with store_semantics "INSERT" or "UPSERT" (either may create
+    the document, and the SDK refuses a CAS then); that call is rejected before it
+    reaches the cluster. To guard an existing document, pass cas and omit store_semantics.
 
     store_semantics controls what happens when the DOCUMENT does not exist. Note the
     distinction from create_parents: that one is about missing paths INSIDE a document,
     this one is about the document itself.
     - "REPLACE" (the default, and the previous behaviour): fail if the document is missing.
-    - "UPSERT": create the document if it is missing, then apply the mutations. This turns
+    - "UPSERT": create the document if it is missing (and any missing parent paths of
+      the specs), then apply the mutations. This turns
       the common "set this field, creating the record if needed" pattern into one call
       instead of a get, a branch and a write.
     - "INSERT": create the document, failing if it already exists.
@@ -1019,9 +1024,8 @@ def mutate_subdocument(
         )
         failure = kv_error(e)
         return {
-            "error": failure["error"]
-            if failure.get("code") == "cas_mismatch"
-            else f"{e}{detail}",
+            "success": False,
+            "error": f"{failure['error']}{detail}",
             **({"code": failure["code"]} if "code" in failure else {}),
         }
 

@@ -40,7 +40,10 @@ def error_message(error: Exception | str) -> str:
     statement, every bound parameter (for vector tools the whole embedding), node
     addresses and a C++ source path. When the exception carries a query/analytics
     error context, the server's own ``code: message`` is returned instead.
-    Anything else is ``str(error)``. The result is capped at
+    Any other exception that carries an error context (a key-value or sub-document
+    failure) is reduced to ``ExceptionName: message``, because its ``str()`` embeds
+    the node and client addresses and the SDK build path. Anything without a
+    context is ``str(error)``. The result is capped at
     ``MAX_ERROR_MESSAGE_LENGTH`` characters.
 
     The context is read by duck typing (``error_context``) because this module is
@@ -52,6 +55,10 @@ def error_message(error: Exception | str) -> str:
     message = getattr(context, "first_error_message", None)
     if code is not None or message:
         return _truncate(f"{code}: {message}" if code is not None else str(message))
+    if context is not None and isinstance(error, Exception):
+        detail = getattr(error, "message", None)
+        name = type(error).__name__
+        return _truncate(f"{name}: {detail}" if detail else name)
     return _truncate(str(error))
 
 
