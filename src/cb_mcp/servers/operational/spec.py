@@ -75,6 +75,7 @@ SPEC = ServerSpec(
     # only by this server's tools even though every server's CLI parses the
     # flags (see core/cli/options.py's embedding_options docstring).
     safe_settings_keys=(
+        "disable_x509_strict",
         "embedding_provider",
         "embedding_model",
         "embedding_endpoint",
