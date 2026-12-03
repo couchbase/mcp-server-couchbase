@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+import datetime
+import http.server
+import ipaddress
 import os
+import ssl
+import threading
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 from cb_mcp.core.spec import Deployment
 from cb_mcp.utils.operational.connection_string import (
@@ -179,16 +189,68 @@ class TestRestClientAuth:
         "client_key_path": "/path/to/client.key",
     }
 
-    def test_password_mode_is_unchanged(self) -> None:
+    def test_password_mode_returns_basic_auth_and_a_context_trusting_the_ca(
+        self,
+    ) -> None:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         settings = {
             "connection_string": "couchbases://localhost",
             "username": "admin",
             "password": "secret",
             "ca_cert_path": "/path/to/ca.pem",
         }
-        verify, auth = rest_client_auth(settings)
-        assert verify == "/path/to/ca.pem"
+        with patch(
+            "cb_mcp.utils.operational.connection_string.ssl.create_default_context",
+            return_value=context,
+        ) as create_context:
+            verify, auth = rest_client_auth(settings)
+
+        create_context.assert_called_once_with(cafile="/path/to/ca.pem")
+        assert verify is context
         assert auth == ("admin", "secret")
+
+    def test_non_tls_disables_verification(self) -> None:
+        verify, auth = rest_client_auth(
+            {
+                "connection_string": "couchbase://localhost",
+                "username": "admin",
+                "password": "secret",
+                "disable_x509_strict": True,
+            }
+        )
+        assert verify is False
+        assert auth == ("admin", "secret")
+
+    @pytest.mark.parametrize(
+        ("setting", "strict"),
+        [
+            ({}, True),
+            ({"disable_x509_strict": False}, True),
+            ({"disable_x509_strict": True}, False),
+        ],
+    )
+    def test_strict_validation_is_on_unless_disabled(
+        self, setting: dict[str, bool], strict: bool
+    ) -> None:
+        """Whatever the Python version's default context is, only the setting decides."""
+        context = ssl.create_default_context()
+        context.verify_flags |= ssl.VERIFY_X509_STRICT  # as on Python 3.13
+        with patch(
+            "cb_mcp.utils.operational.connection_string.httpx.create_ssl_context",
+            return_value=context,
+        ):
+            verify, _ = rest_client_auth(
+                {
+                    "connection_string": "couchbases://localhost",
+                    "username": "admin",
+                    "password": "secret",
+                    **setting,
+                }
+            )
+        assert bool(verify.verify_flags & ssl.VERIFY_X509_STRICT) is strict
+        # Only the strict flag changes: the chain and the host name are still checked.
+        assert verify.verify_mode == ssl.CERT_REQUIRED
+        assert verify.check_hostname is True
 
     def test_cert_mode_loads_chain_and_drops_basic_auth(self) -> None:
         context = MagicMock()
@@ -398,3 +460,140 @@ class TestGetCapellaRootCAPath:
             result = _get_capella_root_ca_path()
 
         assert result.endswith(os.path.join("certs", "capella_root_ca.pem"))
+
+
+class TestStrictCertValidationAgainstARealServer:
+    """A private CA whose Basic Constraints is not marked critical (the CBSE-24145 CA).
+
+    Python 3.13's strict X.509 validation rejects it with "Basic Constraints of
+    CA cert not marked critical"; the Couchbase SDK connection accepts it. A
+    local TLS server is the only way to see the handshake outcome rather than
+    the flag.
+    """
+
+    @pytest.fixture
+    def server(self, tmp_path):
+        now = datetime.datetime.now(datetime.UTC)
+
+        def name(cn: str) -> x509.Name:
+            return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+        ca_key = ec.generate_private_key(ec.SECP256R1())
+        ca = (
+            x509.CertificateBuilder()
+            .subject_name(name("test ca"))
+            .issuer_name(name("test ca"))
+            .public_key(ca_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(
+                x509.BasicConstraints(ca=True, path_length=None), critical=False
+            )
+            .add_extension(
+                x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
+                critical=False,
+            )
+            # Strict validation also requires KeyUsage on a CA (OpenSSL 4 reports
+            # its absence before Basic Constraints); with it, the only defect
+            # is the non-critical Basic Constraints.
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=False,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=True,
+                    crl_sign=True,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
+            .sign(ca_key, hashes.SHA256())
+        )
+        leaf_key = ec.generate_private_key(ec.SECP256R1())
+        leaf = (
+            x509.CertificateBuilder()
+            .subject_name(name("node"))
+            .issuer_name(ca.subject)
+            .public_key(leaf_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .add_extension(
+                x509.SubjectAlternativeName(
+                    [x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]
+                ),
+                critical=False,
+            )
+            .add_extension(
+                x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
+                critical=False,
+            )
+            .sign(ca_key, hashes.SHA256())
+        )
+        pem = serialization.Encoding.PEM
+        ca_path = tmp_path / "ca.pem"
+        ca_path.write_bytes(ca.public_bytes(pem))
+        leaf_path = tmp_path / "leaf.pem"
+        leaf_path.write_bytes(
+            leaf.public_bytes(pem)
+            + leaf_key.private_bytes(
+                pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+        )
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            def log_message(self, *args) -> None:
+                pass
+
+        httpd = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_cert_chain(leaf_path)
+        httpd.socket = tls.wrap_socket(httpd.socket, server_side=True)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        yield httpd.server_address[1], str(ca_path)
+        httpd.shutdown()
+        httpd.server_close()
+
+    @staticmethod
+    def _get(port: int, ca_path: str, **setting: bool) -> httpx.Response:
+        verify, auth = rest_client_auth(
+            {
+                "connection_string": "couchbases://127.0.0.1",
+                "username": "admin",
+                "password": "secret",
+                "ca_cert_path": ca_path,
+                **setting,
+            }
+        )
+        with httpx.Client(verify=verify) as client:
+            return client.get(f"https://127.0.0.1:{port}/", auth=auth)
+
+    def test_rejected_by_default(self, server) -> None:
+        port, ca_path = server
+        # Not every TLS stack rejects this CA even in strict mode (Python 3.14
+        # with OpenSSL 4 accepts it), so ask a context built outside our code.
+        reference = ssl.create_default_context(cafile=ca_path)
+        reference.verify_flags |= ssl.VERIFY_X509_STRICT
+        try:
+            httpx.get(f"https://127.0.0.1:{port}/", verify=reference)
+        except httpx.ConnectError:
+            pass
+        else:
+            pytest.skip("this TLS stack accepts a non-critical CA in strict mode")
+        with pytest.raises(httpx.ConnectError, match="not marked critical"):
+            self._get(port, ca_path)
+
+    def test_accepted_when_x509_strict_is_disabled(self, server) -> None:
+        port, ca_path = server
+        assert self._get(port, ca_path, disable_x509_strict=True).status_code == 200

@@ -53,6 +53,10 @@ dev = [
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "pytest-cov>=7.0.0",
+    # Imported directly by tests/unit/operational/test_connection_string.py to
+    # build a throwaway CA and server certificate. Declared rather than relied
+    # on through authlib/pyjwt, which pull it in for unrelated reasons.
+    "cryptography>=42.0.0,<52.0.0",
 ]
 # Only needed for run_vector_query / run_vector_search with
 # CB_MCP_EMBEDDING_MODEL_PROVIDER=bedrock — openai/capella/voyage use the openai SDK (a

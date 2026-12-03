@@ -217,8 +217,15 @@ def rest_client_auth(
     certificate and key configured, the certificate is loaded into the TLS
     context (so it is presented in the handshake) and no basic-auth pair is
     returned; the cluster maps the certificate to a user. Otherwise the
-    username/password pair is returned and ``verify`` is exactly what
-    ``determine_ssl_verification`` says.
+    username/password pair is returned.
+
+    For TLS the returned ``verify`` is a ready-made ``SSLContext`` trusting the
+    CA that ``determine_ssl_verification`` picks, with strict X.509 validation
+    on unless the operator set ``disable_x509_strict``.
+    Python 3.13 turned ``VERIFY_X509_STRICT`` on in
+    ``ssl.create_default_context``; it rejects a private CA whose Basic
+    Constraints extension is not marked critical, which the SDK connection
+    itself accepts. Without TLS, ``verify`` is ``False``.
 
     Raises ``ValueError`` on settings ``validate_connection_settings`` rejects.
     """
@@ -226,20 +233,32 @@ def rest_client_auth(
     verify = determine_ssl_verification(
         settings["connection_string"], settings.get("ca_cert_path")
     )
-    if not uses_client_cert(settings):
-        return verify, (settings["username"], settings["password"])
+    auth = (
+        None
+        if uses_client_cert(settings)
+        else (settings["username"], settings["password"])
+    )
+    if verify is False:
+        return verify, auth
 
-    cert_path, key_path = settings["client_cert_path"], settings["client_key_path"]
-    if not os.path.exists(cert_path) or not os.path.exists(key_path):
-        raise ValueError(
-            f"Client certificate files not found at {os.path.basename(cert_path)} "
-            f"or {os.path.basename(key_path)}."
-        )
     # httpx's own ``cert=`` argument and ``verify=<path>`` are deprecated; the
-    # supported way to present a client certificate is a ready-made SSLContext.
+    # supported way to tune verification or present a client certificate is a
+    # ready-made SSLContext.
     if isinstance(verify, str):
         context = ssl.create_default_context(cafile=verify)
     else:
         context = httpx.create_ssl_context(verify=verify)
-    context.load_cert_chain(cert_path, key_path)
-    return context, None
+    if settings.get("disable_x509_strict", False):
+        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    else:
+        context.verify_flags |= ssl.VERIFY_X509_STRICT
+
+    if uses_client_cert(settings):
+        cert_path, key_path = settings["client_cert_path"], settings["client_key_path"]
+        if not os.path.exists(cert_path) or not os.path.exists(key_path):
+            raise ValueError(
+                f"Client certificate files not found at {os.path.basename(cert_path)} "
+                f"or {os.path.basename(key_path)}."
+            )
+        context.load_cert_chain(cert_path, key_path)
+    return context, auth
