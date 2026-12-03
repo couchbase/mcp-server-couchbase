@@ -110,7 +110,7 @@ The most common variables are below. Every option — including logging rotation
 | --- | --- | --- |
 | `CB_CONNECTION_STRING` | Couchbase connection string | **Required** |
 | `CB_USERNAME` / `CB_PASSWORD` | Basic authentication | Required, unless using mTLS |
-| `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | mTLS authentication (used instead of username/password when set). Works for every tool, including those that call Couchbase's REST endpoints. Needs a `couchbases://` connection string | |
+| `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | mTLS authentication (used instead of username/password when set). Works for every tool, including those that call Couchbase's REST endpoints. Needs a `couchbases://` connection string. The key must be unencrypted; passphrase-protected keys are not supported | |
 | `CB_CA_CERT_PATH` | Root certificate for a self-signed/untrusted server certificate | |
 | `CB_TLS_DISABLE_X509_STRICT` | Turn off only the strict X.509 check of the server certificate for the REST-based tools (the chain and host name are still verified). Strict checking is on by default. A private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later (the official image); the recommended fix is to reissue the CA. **⚠️ WARNING: setting this to `true` is NOT advisable and is entirely at your own risk** (it weakens TLS protection against forged certificates and man-in-the-middle attacks) | `false` |
 | `CB_MCP_READ_ONLY_MODE` | When `true`, write tools are not loaded and modifying SQL++ is blocked | `true` |

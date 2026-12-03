@@ -61,7 +61,7 @@
         },
         {
           "name": "CB_CLIENT_KEY_PATH",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -440,7 +440,7 @@
         {
           "type": "named",
           "name": "--client-key-path",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -1545,7 +1545,7 @@
         },
         {
           "name": "CB_CLIENT_KEY_PATH",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false

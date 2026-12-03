@@ -6,6 +6,7 @@ import datetime
 import http.server
 import ipaddress
 import os
+import pathlib
 import ssl
 import threading
 from typing import ClassVar
@@ -21,6 +22,8 @@ from cryptography.x509.oid import NameOID
 from cb_mcp.core.spec import Deployment
 from cb_mcp.utils.operational.connection_string import (
     _get_capella_root_ca_path,
+    _reject_key_passphrase,
+    client_key_is_encrypted,
     determine_ssl_verification,
     extract_hosts_from_connection_string,
     is_capella_connection,
@@ -265,7 +268,9 @@ class TestRestClientAuth:
 
         create_context.assert_called_once_with(verify=True)
         context.load_cert_chain.assert_called_once_with(
-            "/path/to/client.pem", "/path/to/client.key"
+            "/path/to/client.pem",
+            "/path/to/client.key",
+            password=_reject_key_passphrase,
         )
         assert verify is context
         assert auth is None
@@ -309,6 +314,79 @@ class TestRestClientAuth:
         """Callable directly (not just via a tool), so it validates for itself."""
         with pytest.raises(ValueError, match="username, password"):
             rest_client_auth({"connection_string": "couchbases://localhost"})
+
+
+class TestEncryptedClientKey:
+    """A passphrase-protected client key is refused up front, never prompted for."""
+
+    @pytest.fixture
+    def key_files(self, tmp_path) -> dict[str, str]:
+        """A self-signed client cert plus the same key in each on-disk form."""
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "client")])
+        now = datetime.datetime.now(datetime.UTC)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256())
+        )
+        pem = serialization.Encoding.PEM
+        passphrase = serialization.BestAvailableEncryption(b"secret")
+        files = {
+            "cert": cert.public_bytes(pem),
+            "plain": key.private_bytes(
+                pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            ),
+            "pkcs8": key.private_bytes(
+                pem, serialization.PrivateFormat.PKCS8, passphrase
+            ),
+            "legacy": key.private_bytes(
+                pem, serialization.PrivateFormat.TraditionalOpenSSL, passphrase
+            ),
+        }
+        paths = {}
+        for label, data in files.items():
+            paths[label] = str(tmp_path / f"{label}.pem")
+            pathlib.Path(paths[label]).write_bytes(data)
+        return paths
+
+    def test_detects_both_encrypted_pem_forms(self, key_files) -> None:
+        assert client_key_is_encrypted(key_files["pkcs8"])
+        assert client_key_is_encrypted(key_files["legacy"])
+
+    def test_plain_or_unreadable_key_is_not_reported_encrypted(
+        self, key_files, tmp_path
+    ) -> None:
+        assert not client_key_is_encrypted(key_files["plain"])
+        assert not client_key_is_encrypted(str(tmp_path / "missing.pem"))
+
+    @pytest.mark.parametrize("form", ["pkcs8", "legacy"])
+    def test_rest_auth_fails_fast_instead_of_prompting(self, key_files, form) -> None:
+        """Regression: with no ``password`` callback OpenSSL waits on the tty."""
+        settings = {
+            "connection_string": "couchbases://localhost",
+            "client_cert_path": key_files["cert"],
+            "client_key_path": key_files[form],
+        }
+        with pytest.raises(ValueError, match="Client key is encrypted") as exc:
+            rest_client_auth(settings)
+        assert key_files[form] not in str(exc.value)
+
+    def test_rest_auth_still_loads_an_unencrypted_key(self, key_files) -> None:
+        verify, auth = rest_client_auth(
+            {
+                "connection_string": "couchbases://localhost",
+                "client_cert_path": key_files["cert"],
+                "client_key_path": key_files["plain"],
+            }
+        )
+        assert isinstance(verify, ssl.SSLContext)
+        assert auth is None
 
 
 class TestDetermineSSLVerificationCapella:
