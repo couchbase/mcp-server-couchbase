@@ -122,6 +122,34 @@ class TestIndexUtilsFunctions:
         with pytest.raises(ValueError, match="connection_string"):
             validate_connection_settings({})
 
+    def test_validate_connection_settings_jwt_mode_needs_no_password(self) -> None:
+        """In cluster-JWT mode REST calls use a bearer token, not a password."""
+        settings = {
+            "connection_string": "couchbases://localhost",
+            "cluster_jwt_enabled": True,
+        }
+        # Should not raise
+        validate_connection_settings(settings)
+
+    def test_validate_connection_settings_jwt_mode_still_needs_connection_string(
+        self,
+    ) -> None:
+        """JWT mode relaxes the credentials, not the connection string."""
+        with pytest.raises(ValueError, match="connection_string"):
+            validate_connection_settings({"cluster_jwt_enabled": True})
+
+    def test_validate_connection_settings_static_mode_still_needs_password(
+        self,
+    ) -> None:
+        """With JWT off, a missing password is still an error."""
+        settings = {
+            "connection_string": "couchbase://localhost",
+            "username": "admin",
+            "cluster_jwt_enabled": False,
+        }
+        with pytest.raises(ValueError, match="password"):
+            validate_connection_settings(settings)
+
     def test_clean_index_definition_with_quotes(self) -> None:
         """Clean index definition with surrounding quotes."""
         definition = '"CREATE INDEX idx ON bucket(field)"'

@@ -14,8 +14,16 @@ logger = logging.getLogger(f"{LOGGER_NAMESPACE}.utils.connection_string")
 
 
 def validate_connection_settings(settings: Mapping[str, Any]) -> None:
-    """Validate that required connection settings are present."""
-    required = ["connection_string", "username", "password"]
+    """Validate that the settings a direct REST call needs are present.
+
+    In cluster-JWT mode the REST call authenticates with a bearer token from
+    ``rest_auth``, so only the connection string is required; demanding a
+    username and password there would fail every REST-backed tool before it
+    reached the cluster. Static-credential mode still requires both.
+    """
+    required = ["connection_string"]
+    if not settings.get("cluster_jwt_enabled"):
+        required += ["username", "password"]
     missing = [key for key in required if not settings.get(key)]
     if missing:
         raise ValueError(f"Missing required connection settings: {', '.join(missing)}")
