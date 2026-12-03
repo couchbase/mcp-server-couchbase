@@ -1007,6 +1007,25 @@ class TestHostAllowlist:
         response = await _send(make_host_app(self.HOSTS), host=host)
         assert response.status_code == 421
 
+    async def test_address_the_request_arrived_on_is_admitted_on_a_wildcard_bind(
+        self, make_host_app
+    ):
+        """FastMCP admits ``scope["server"]``: the connection's local address.
+
+        On a ``0.0.0.0`` bind that is whichever local IP the client connected
+        to, not ``0.0.0.0``, so a request by an unlisted IP gets through while
+        any other name or IP is still misdirected. The help text and README say
+        so; this pins it against a FastMCP upgrade.
+        """
+        app = make_host_app(self.HOSTS)  # binds EXPOSE_ALL
+        arrived_on = "http://192.0.2.10:8000"
+        assert _admitted(await _send(app, host="192.0.2.10", base=arrived_on))
+        assert _admitted(await _send(app, host="192.0.2.10:8000", base=arrived_on))
+        other_ip = await _send(app, host="192.0.2.11", base=arrived_on)
+        assert other_ip.status_code == 421
+        evil = await _send(app, host="evil.com", base=arrived_on)
+        assert evil.status_code == 421
+
     async def test_list_from_env_var(self, make_host_app):
         app = make_host_app(None, env={"CB_MCP_ALLOWED_HOSTS": self.HOSTS})
         assert _admitted(await _send(app, host="mcp.mycompany.com"))
