@@ -494,6 +494,23 @@ class TestStrictCertValidationAgainstARealServer:
                 x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()),
                 critical=False,
             )
+            # Strict validation also requires KeyUsage on a CA (OpenSSL 4 reports
+            # its absence before Basic Constraints); with it, the only defect
+            # is the non-critical Basic Constraints.
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=False,
+                    content_commitment=False,
+                    key_encipherment=False,
+                    data_encipherment=False,
+                    key_agreement=False,
+                    key_cert_sign=True,
+                    crl_sign=True,
+                    encipher_only=False,
+                    decipher_only=False,
+                ),
+                critical=True,
+            )
             .sign(ca_key, hashes.SHA256())
         )
         leaf_key = ec.generate_private_key(ec.SECP256R1())
@@ -564,6 +581,16 @@ class TestStrictCertValidationAgainstARealServer:
 
     def test_rejected_by_default(self, server) -> None:
         port, ca_path = server
+        # Not every TLS stack rejects this CA even in strict mode (Python 3.14
+        # with OpenSSL 4 accepts it), so ask a context built outside our code.
+        reference = ssl.create_default_context(cafile=ca_path)
+        reference.verify_flags |= ssl.VERIFY_X509_STRICT
+        try:
+            httpx.get(f"https://127.0.0.1:{port}/", verify=reference)
+        except httpx.ConnectError:
+            pass
+        else:
+            pytest.skip("this TLS stack accepts a non-critical CA in strict mode")
         with pytest.raises(httpx.ConnectError, match="not marked critical"):
             self._get(port, ca_path)
 
