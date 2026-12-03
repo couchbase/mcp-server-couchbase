@@ -281,7 +281,7 @@ def document_exists_by_id(
 
     Returns {"exists": true, "cas": "<token>"} when the document exists, or
     {"exists": false} when it does not. "cas" is the document's current CAS as a
-    decimal string and is only present when the server returns one; it is the
+    decimal string and is only present when the document exists; it is the
     same value get_document_by_id would report, so it can guard a later write. On
     a connection or server failure, returns {"success": false, "error": "..."}
     instead: a false "exists" always means the server answered and the document
@@ -296,7 +296,9 @@ def document_exists_by_id(
         result = collection.exists(document_id)
         logger.info(f"Checked existence of document in {keyspace}")
         response: dict[str, Any] = {"exists": bool(result.exists)}
-        cas = _cas_string(result)
+        # The server can return the old CAS for an expired or deleted document,
+        # so a CAS is only reported when the document is actually present.
+        cas = _cas_string(result) if result.exists else None
         if cas is not None:
             response["cas"] = cas
         return response
