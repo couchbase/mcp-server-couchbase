@@ -6,9 +6,17 @@ from typing import Any
 from couchbase.cluster import Cluster
 from fastmcp import Context
 
-from cb_mcp.cluster_auth import ClusterJwtConfig, ClusterTokenSource
+from cb_mcp.cluster_auth import (
+    ClusterJwtConfig,
+    ClusterTokenSource,
+    TokenExchangeSource,
+)
 from cb_mcp.core.contracts import ClusterProvider
 from cb_mcp.servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
+from cb_mcp.utils.constants import (
+    CLUSTER_JWT_MODE_CLIENT_CREDENTIALS,
+    CLUSTER_JWT_MODE_TOKEN_EXCHANGE,
+)
 from cb_mcp.utils.operational.connection import connect_to_couchbase_cluster
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.providers.operational")
@@ -111,15 +119,29 @@ def build_operational_provider(settings: Mapping[str, Any]) -> ClusterProvider:
 
     from providers.operational_jwt import (  # noqa: PLC0415
         JwtOperationalClusterProvider,
+        TokenExchangeOperationalClusterProvider,
     )
 
+    mode = settings.get("cluster_jwt_mode") or CLUSTER_JWT_MODE_CLIENT_CREDENTIALS
     config = ClusterJwtConfig(
         token_url=settings["cluster_jwt_token_url"],
         client_id=settings["cluster_jwt_client_id"],
         client_secret=settings["cluster_jwt_client_secret"],
         audience=settings["cluster_jwt_audience"],
         scope=settings.get("cluster_jwt_scope"),
+        mode=mode,
     )
+    if mode == CLUSTER_JWT_MODE_TOKEN_EXCHANGE:
+        logger.info(
+            "Authenticating to the cluster as each calling user via token "
+            "exchange (client_id=%s, audience=%s)",
+            config.client_id,
+            config.audience,
+        )
+        return TokenExchangeOperationalClusterProvider(
+            settings=settings, exchanger=TokenExchangeSource(config)
+        )
+
     logger.info(
         "Authenticating to the cluster with a client-credentials JWT "
         "(client_id=%s, audience=%s)",

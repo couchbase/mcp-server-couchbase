@@ -90,6 +90,7 @@ _SAFE_SETTINGS_KEYS = (
     "cluster_jwt_client_id",
     "cluster_jwt_audience",
     "cluster_jwt_scope",
+    "cluster_jwt_mode",
 )
 
 # Settings whose presence is diagnostically useful but whose values are

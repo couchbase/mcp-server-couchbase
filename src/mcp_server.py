@@ -186,7 +186,7 @@ def _build_server(
     # Resolved before anything connects: a deployment that configured both
     # cluster auth modes, or only part of one, fails here rather than on its
     # first tool call.
-    cluster_jwt = cli.resolve_cluster_auth()
+    cluster_jwt = cli.resolve_cluster_auth(oauth_enabled=auth is not None)
     # Resolved from the credentials this run was given, so a tool that only
     # works on one kind of cluster is never registered against the other.
     deployment = resolve_deployment_for(spec, cli.credentials)
@@ -223,6 +223,7 @@ def _build_server(
         gated=gated,
         oauth_enabled=auth is not None,
         cluster_jwt_enabled=cluster_jwt is not None,
+        cluster_jwt_mode=cluster_jwt.mode if cluster_jwt else None,
         serving=serving,
     )
 

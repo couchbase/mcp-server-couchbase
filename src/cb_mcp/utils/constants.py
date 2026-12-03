@@ -207,3 +207,15 @@ CLUSTER_JWT_ASSUMED_TTL_SECONDS = 300
 CLUSTER_JWT_TOKEN_REQUEST_TIMEOUT_SECONDS = 10
 
 CLUSTER_JWT_GRANT_CLIENT_CREDENTIALS = "client_credentials"
+
+# RFC 8693 token exchange: the incoming MCP token (JWT1) is exchanged for a
+# cluster-audienced token (JWT2) carrying the same subject.
+CLUSTER_JWT_GRANT_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"  # noqa: S105 - protocol identifier, not a secret
+CLUSTER_JWT_TOKEN_TYPE_ACCESS_TOKEN = "urn:ietf:params:oauth:token-type:access_token"  # noqa: S105 - protocol identifier, not a secret
+
+# How the cluster token is obtained. Not configured directly: it follows from
+# MCP OAuth. With OAuth on, each caller's token is exchanged (token_exchange,
+# one identity per end user). With OAuth off there is no user token, so the
+# server uses client credentials (one application identity).
+CLUSTER_JWT_MODE_CLIENT_CREDENTIALS = "client_credentials"
+CLUSTER_JWT_MODE_TOKEN_EXCHANGE = "token_exchange"  # noqa: S105 - protocol identifier, not a secret

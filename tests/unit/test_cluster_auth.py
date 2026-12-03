@@ -166,7 +166,7 @@ class TestClusterTokenSource:
             [_response({"access_token": "t1", "expires_in": 3600})]
         )
         now = 1000.0
-        monkeypatch.setattr("cb_mcp.cluster_auth.time.monotonic", lambda: now)
+        monkeypatch.setattr("cb_mcp.cluster_auth.time.time", lambda: now)
 
         assert source.token() == "t1"
         assert source.token() == "t1"
@@ -180,7 +180,7 @@ class TestClusterTokenSource:
             ]
         )
         now = 1000.0
-        monkeypatch.setattr("cb_mcp.cluster_auth.time.monotonic", lambda: now)
+        monkeypatch.setattr("cb_mcp.cluster_auth.time.time", lambda: now)
         assert source.token() == "t1"
 
         # One second inside the skew window: the old token is still valid to the
@@ -210,7 +210,7 @@ class TestClusterTokenSource:
             ]
         )
         now = 1000.0
-        monkeypatch.setattr("cb_mcp.cluster_auth.time.monotonic", lambda: now)
+        monkeypatch.setattr("cb_mcp.cluster_auth.time.time", lambda: now)
         assert source.token() == "t1"
 
         now = 1000.0 + CLUSTER_JWT_ASSUMED_TTL_SECONDS
@@ -222,7 +222,7 @@ class TestClusterTokenSource:
         """A tiny expires_in would otherwise make every token stale on arrival."""
         source, client = _source([_response({"access_token": "t1", "expires_in": 5})])
         now = 1000.0
-        monkeypatch.setattr("cb_mcp.cluster_auth.time.monotonic", lambda: now)
+        monkeypatch.setattr("cb_mcp.cluster_auth.time.time", lambda: now)
 
         assert source.token() == "t1"
         assert source.token() == "t1"
@@ -278,7 +278,7 @@ class TestFailsClosed:
             ]
         )
         now = 1000.0
-        monkeypatch.setattr("cb_mcp.cluster_auth.time.monotonic", lambda: now)
+        monkeypatch.setattr("cb_mcp.cluster_auth.time.time", lambda: now)
         assert source.token() == "t1"
 
         now = 1000.0 + 3600
@@ -295,7 +295,7 @@ class TestFailsClosed:
             ]
         )
         now = 1000.0
-        monkeypatch.setattr("cb_mcp.cluster_auth.time.monotonic", lambda: now)
+        monkeypatch.setattr("cb_mcp.cluster_auth.time.time", lambda: now)
         assert source.token() == "t1"
 
         now = 1000.0 + 3600

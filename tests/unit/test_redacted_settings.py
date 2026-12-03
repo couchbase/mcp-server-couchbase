@@ -84,6 +84,7 @@ def test_secret_paths_redacted_to_presence_booleans():
         "cluster_jwt_client_id": None,
         "cluster_jwt_audience": None,
         "cluster_jwt_scope": None,
+        "cluster_jwt_mode": None,
         # embedding config: safe keys absent in input → None
         "embedding_provider": None,
         "embedding_model": None,

@@ -5,12 +5,18 @@ MCP clients authenticate to this server (OAuth bearer JWTs validated against a
 customer JWKS); this module governs how this server authenticates to the
 Couchbase cluster.
 
-Today it implements one mode: **client credentials**. The server obtains a
-single cluster-audienced JWT from the customer's authorization server with the
-OAuth ``client_credentials`` grant, presents it to the cluster in place of a
-static username/password, and renews it before it expires. That gives the
-deployment one *application* identity managed in the IdP — not per-user
-identity, which requires RFC 8693 token exchange and an incoming user token.
+It implements two modes. Which one runs follows from MCP OAuth; it is not
+configured separately:
+
+* **client credentials** (MCP OAuth off: stdio, or HTTP without OAuth). The
+  server obtains a single cluster-audienced JWT from the customer's
+  authorization server with the OAuth ``client_credentials`` grant, presents
+  it to the cluster in place of a static username/password, and renews it
+  before it expires. One *application* identity, managed in the IdP.
+* **token exchange** (RFC 8693; MCP OAuth on). The server exchanges each
+  caller's validated MCP OAuth token (JWT1) for a cluster-audienced token
+  (JWT2) with the same subject, so the cluster sees and authorizes the *end
+  user*.
 
 Two consequences follow from that and are enforced here rather than left to
 documentation:
@@ -38,8 +44,12 @@ import httpx
 from .utils.constants import (
     CLUSTER_JWT_ASSUMED_TTL_SECONDS,
     CLUSTER_JWT_GRANT_CLIENT_CREDENTIALS,
+    CLUSTER_JWT_GRANT_TOKEN_EXCHANGE,
+    CLUSTER_JWT_MODE_CLIENT_CREDENTIALS,
+    CLUSTER_JWT_MODE_TOKEN_EXCHANGE,
     CLUSTER_JWT_REFRESH_SKEW_SECONDS,
     CLUSTER_JWT_TOKEN_REQUEST_TIMEOUT_SECONDS,
+    CLUSTER_JWT_TOKEN_TYPE_ACCESS_TOKEN,
     LOGGER_NAMESPACE,
 )
 
@@ -75,12 +85,14 @@ class ClusterJwtConfig:
     client_secret: str
     audience: str
     scope: str | None = None
+    mode: str = CLUSTER_JWT_MODE_CLIENT_CREDENTIALS
 
     def __repr__(self) -> str:
         return (
             f"ClusterJwtConfig(token_url={self.token_url!r}, "
             f"client_id={self.client_id!r}, client_secret='***', "
-            f"audience={self.audience!r}, scope={self.scope!r})"
+            f"audience={self.audience!r}, scope={self.scope!r}, "
+            f"mode={self.mode!r})"
         )
 
 
@@ -91,9 +103,14 @@ class ClusterTokenSource:
     it is within :data:`CLUSTER_JWT_REFRESH_SKEW_SECONDS` of expiry, then
     requests a fresh one.
 
-    Expiry is tracked on the monotonic clock, not the wall clock: ``expires_in``
-    is a duration, and a wall-clock step (NTP correction, container resume)
-    would otherwise either expire a good token early or keep a dead one in use.
+    Expiry is tracked on the wall clock, the same clock the token's ``exp``
+    claim and the cluster's validation use. Not the monotonic clock: on macOS
+    (and Linux, for CLOCK_MONOTONIC) it stops while the host is suspended, so
+    after a laptop sleep or a VM/container pause a token that expired in the
+    meantime would still look fresh and keep being sent — the cluster then
+    rejects every request with "auth stale" until the process restarts. A
+    wall-clock step (NTP correction) at worst renews a token early or once
+    late; the refresh skew absorbs ordinary corrections.
 
     Tool handlers run in FastMCP's thread pool, so concurrent callers coalesce
     on a ``threading.Lock`` rather than an ``asyncio.Lock`` — matching
@@ -151,7 +168,7 @@ class ClusterTokenSource:
             self._client.close()
 
     def _is_stale(self) -> bool:
-        return time.monotonic() >= self._expires_at - CLUSTER_JWT_REFRESH_SKEW_SECONDS
+        return time.time() >= self._expires_at - CLUSTER_JWT_REFRESH_SKEW_SECONDS
 
     def _request_token(self) -> str:
         """Perform the client-credentials request. Caller holds the lock."""
@@ -209,7 +226,7 @@ class ClusterTokenSource:
             self._expires_at = 0.0
             raise
         self._token = token
-        self._expires_at = time.monotonic() + lifetime
+        self._expires_at = time.time() + lifetime
         logger.info(
             "Cluster token %s (client_id=%s, audience=%s, lifetime=%ss)",
             "renewed" if renewal else "acquired",
@@ -221,26 +238,212 @@ class ClusterTokenSource:
 
     def _parse_token_response(self, response: httpx.Response) -> tuple[str, float]:
         """Extract ``(access_token, lifetime_seconds)`` from a token response."""
+        return _parse_token_response(response)
+
+
+def _parse_token_response(response: httpx.Response) -> tuple[str, float]:
+    """Extract ``(access_token, lifetime_seconds)`` from a token response.
+
+    Shared by both grants: client credentials and token exchange return the
+    same RFC 6749 token-response shape.
+    """
+    try:
+        body: Any = response.json()
+    except ValueError as e:
+        raise ClusterTokenError(
+            "Authorization server returned a non-JSON token response."
+        ) from e
+
+    if not isinstance(body, dict):
+        raise ClusterTokenError(
+            "Authorization server returned a token response that is not a JSON object."
+        )
+
+    token = body.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise ClusterTokenError(
+            "Authorization server's token response carried no access_token."
+        )
+
+    return token, _lifetime_seconds(body.get("expires_in"))
+
+
+@dataclass
+class _ExchangedToken:
+    token: str
+    expires_at: float  # wall clock (Unix seconds), like the token's exp
+
+
+class TokenExchangeSource:
+    """Exchanges an end user's MCP token (JWT1) for a cluster token (JWT2).
+
+    RFC 8693 token exchange, performed by this server as a confidential client
+    of the authorization server. JWT2 keeps the user's subject and is audienced
+    for the cluster, so the cluster resolves *that user's* identity and roles.
+    The server adds no claims and performs no scope-to-role translation: what
+    JWT2 grants is decided by the authorization server and the cluster.
+
+    One instance per server process. Exchanged tokens are cached per subject
+    (the validated JWT1 ``sub``) and reused until they near expiry. A cached
+    JWT2 never outlives the JWT1 it was exchanged from, so a user whose MCP
+    session has expired cannot keep reaching the cluster through the cache.
+
+    Fails closed exactly like :class:`ClusterTokenSource`: a failed exchange
+    raises and leaves nothing cached for that subject.
+    """
+
+    def __init__(
+        self,
+        config: ClusterJwtConfig,
+        *,
+        http_client: httpx.Client | None = None,
+    ) -> None:
+        self._config = config
+        self._client = http_client or httpx.Client(
+            timeout=CLUSTER_JWT_TOKEN_REQUEST_TIMEOUT_SECONDS
+        )
+        self._owns_client = http_client is None
+        self._cache: dict[str, _ExchangedToken] = {}
+        # One lock per subject, so one user's slow exchange does not block
+        # every other user's tool call. _guard protects the two dicts.
+        self._subject_locks: dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
+
+    @property
+    def audience(self) -> str:
+        return self._config.audience
+
+    @property
+    def client_id(self) -> str:
+        return self._config.client_id
+
+    def token_for(
+        self,
+        subject_token: str,
+        subject: str,
+        subject_expires_at: float | None = None,
+    ) -> str:
+        """Return a cluster token for ``subject``, exchanging when needed.
+
+        Args:
+            subject_token: The caller's validated MCP access token (JWT1).
+            subject: Its ``sub`` claim; the cache key.
+            subject_expires_at: JWT1's ``exp`` (Unix seconds), when known. The
+                cached JWT2 is capped at this time.
+
+        Raises:
+            ClusterTokenError: when the exchange fails. The caller must not
+                fall back to another credential.
+        """
+        with self._lock_for(subject):
+            cached = self._cache.get(subject)
+            if cached is not None and not _stale(cached.expires_at):
+                return cached.token
+            return self._exchange(subject_token, subject, subject_expires_at)
+
+    def invalidate(self, subject: str) -> None:
+        """Drop ``subject``'s cached token so the next call exchanges again."""
+        with self._guard:
+            self._cache.pop(subject, None)
+
+    def close(self) -> None:
+        if self._owns_client:
+            self._client.close()
+
+    def _lock_for(self, subject: str) -> threading.Lock:
+        with self._guard:
+            lock = self._subject_locks.get(subject)
+            if lock is None:
+                lock = self._subject_locks[subject] = threading.Lock()
+            return lock
+
+    def _exchange(
+        self, subject_token: str, subject: str, subject_expires_at: float | None
+    ) -> str:
+        """Perform the exchange. Caller holds ``subject``'s lock."""
+        renewal = subject in self._cache
+        payload: dict[str, str] = {
+            "grant_type": CLUSTER_JWT_GRANT_TOKEN_EXCHANGE,
+            "client_id": self._config.client_id,
+            "client_secret": self._config.client_secret,
+            "subject_token": subject_token,
+            "subject_token_type": CLUSTER_JWT_TOKEN_TYPE_ACCESS_TOKEN,
+            "requested_token_type": CLUSTER_JWT_TOKEN_TYPE_ACCESS_TOKEN,
+            "audience": self._config.audience,
+        }
+        if self._config.scope:
+            payload["scope"] = self._config.scope
+
         try:
-            body: Any = response.json()
-        except ValueError as e:
+            response = self._client.post(self._config.token_url, data=payload)
+        except httpx.HTTPError as e:
+            self.invalidate(subject)
+            logger.error(
+                "Cluster token exchange failed for subject=%s: could not reach "
+                "the authorization server at %s (%s)",
+                subject,
+                self._config.token_url,
+                type(e).__name__,
+            )
             raise ClusterTokenError(
-                "Authorization server returned a non-JSON token response."
+                f"Could not reach the authorization server at "
+                f"{self._config.token_url}: {type(e).__name__}"
             ) from e
 
-        if not isinstance(body, dict):
+        if response.status_code != httpx.codes.OK:
+            self.invalidate(subject)
+            # As for client credentials, the body is not logged or raised: it
+            # can echo the request, which carries the user's token and the
+            # client secret.
+            logger.error(
+                "Cluster token exchange rejected with HTTP %s by %s (subject=%s, "
+                "client_id=%s, audience=%s)",
+                response.status_code,
+                self._config.token_url,
+                subject,
+                self._config.client_id,
+                self._config.audience,
+            )
             raise ClusterTokenError(
-                "Authorization server returned a token response that is not a "
-                "JSON object."
+                f"Authorization server returned HTTP {response.status_code} for "
+                f"the cluster token exchange (client_id={self._config.client_id}, "
+                f"audience={self._config.audience})."
             )
 
-        token = body.get("access_token")
-        if not isinstance(token, str) or not token:
-            raise ClusterTokenError(
-                "Authorization server's token response carried no access_token."
-            )
+        try:
+            token, lifetime = _parse_token_response(response)
+        except ClusterTokenError:
+            self.invalidate(subject)
+            raise
 
-        return token, _lifetime_seconds(body.get("expires_in"))
+        expires_at = time.time() + lifetime
+        if subject_expires_at is not None:
+            expires_at = min(expires_at, subject_expires_at)
+
+        with self._guard:
+            self._prune()
+            self._cache[subject] = _ExchangedToken(token, expires_at)
+        logger.info(
+            "Cluster token %s by exchange (subject=%s, client_id=%s, "
+            "audience=%s, lifetime=%ss)",
+            "renewed" if renewal else "acquired",
+            subject,
+            self._config.client_id,
+            self._config.audience,
+            lifetime,
+        )
+        return token
+
+    def _prune(self) -> None:
+        """Drop expired entries so the cache does not grow with every user ever
+        seen. Caller holds ``_guard``."""
+        now = time.time()
+        for key in [k for k, v in self._cache.items() if v.expires_at <= now]:
+            del self._cache[key]
+
+
+def _stale(expires_at: float) -> bool:
+    return time.time() >= expires_at - CLUSTER_JWT_REFRESH_SKEW_SECONDS
 
 
 def _lifetime_seconds(expires_in: object) -> float:
@@ -281,20 +484,32 @@ def resolve_cluster_jwt(
     password: str | None = None,
     client_cert_path: str | None = None,
     client_key_path: str | None = None,
+    oauth_enabled: bool = False,
 ) -> ClusterJwtConfig | None:
     """Resolve cluster-JWT settings into a config, or ``None`` when not configured.
 
+    The grant is not configured separately; it follows from MCP OAuth:
+
+      - ``oauth_enabled``: token exchange. Each caller's validated MCP token
+        (JWT1) is exchanged for a cluster token (JWT2) with the same subject,
+        so the cluster authorizes the end user.
+      - otherwise (stdio, or HTTP without OAuth): client credentials. There is
+        no user token to exchange, so the server uses one application
+        identity.
+
     Contract:
-      - None of the four required settings given: the mode is off. Returns
+      - None of the four required settings given: cluster JWT is off. Returns
         ``None`` silently, leaving static credentials in charge.
       - Some but not all given: raises, so a half-configured deployment fails
         at startup rather than silently authenticating as the static user.
       - All given *and* a static cluster credential also given: raises. The two
-        modes cannot be combined, and preferring one silently would make the
-        server's cluster identity depend on which branch happened to win.
+        cannot be combined, and preferring one silently would make the server's
+        cluster identity depend on which branch happened to win.
 
-    ``scope`` is optional: some authorization servers key the cluster claims off
-    a requested scope, others off the audience alone.
+    The same four settings serve both grants: the token endpoint, this server's
+    own client id and secret, and the audience the cluster token is minted for.
+    ``scope`` is optional: some authorization servers key the cluster claims
+    off a requested scope, others off the audience alone.
 
     Raises:
         ClusterAuthConfigError: on incomplete or conflicting configuration. The
@@ -311,11 +526,17 @@ def resolve_cluster_jwt(
     if not provided:
         return None
 
+    resolved_mode = (
+        CLUSTER_JWT_MODE_TOKEN_EXCHANGE
+        if oauth_enabled
+        else CLUSTER_JWT_MODE_CLIENT_CREDENTIALS
+    )
+
     if len(provided) != len(values):
         missing = [label for label, name in _REQUIRED_FIELDS if name not in provided]
         raise ClusterAuthConfigError(
             "Incomplete cluster JWT configuration. To authenticate to the "
-            "cluster with client credentials, set all of: "
+            f"cluster with {resolved_mode.replace('_', ' ')}, set all of: "
             + ", ".join(label for label, _ in _REQUIRED_FIELDS)
             + f". Missing: {missing}."
         )
@@ -338,4 +559,5 @@ def resolve_cluster_jwt(
         client_secret=client_secret,  # type: ignore[arg-type]
         audience=audience,  # type: ignore[arg-type]
         scope=scope,
+        mode=resolved_mode,
     )

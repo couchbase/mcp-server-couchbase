@@ -298,7 +298,7 @@ class OAuthParams:
 
 @dataclass(frozen=True)
 class ClusterJwtParams:
-    """Client-credentials coordinates for the cluster hop.
+    """Coordinates for the cluster hop's JWT (client credentials or token exchange).
 
     Unlike :class:`OAuthParams` this carries a real secret, so ``as_settings``
     is the only place the value is handed on and
@@ -321,12 +321,12 @@ class ClusterJwtParams:
             scope=params["cluster_jwt_scope"],
         )
 
-    def as_settings(self, *, enabled: bool) -> dict[str, Any]:
+    def as_settings(self, *, enabled: bool, mode: str | None) -> dict[str, Any]:
         """The cluster-JWT slice of ``settings``.
 
-        ``enabled`` comes from :meth:`CliParams.resolve_cluster_auth`, which is
-        what decides whether the mode is active; the raw fields alone cannot
-        say so, because an incomplete set raises rather than enabling it.
+        ``enabled`` and ``mode`` come from :meth:`CliParams.resolve_cluster_auth`,
+        which decides whether cluster JWT is active and, from whether MCP OAuth
+        is on, which grant it uses; the raw fields alone cannot say either.
         """
         return {
             "cluster_jwt_enabled": enabled,
@@ -335,6 +335,7 @@ class ClusterJwtParams:
             "cluster_jwt_client_secret": self.client_secret,
             "cluster_jwt_audience": self.audience,
             "cluster_jwt_scope": self.scope,
+            "cluster_jwt_mode": mode,
         }
 
 
@@ -571,13 +572,19 @@ class CliParams:
         except OAuthConfigError as e:
             raise click.UsageError(str(e)) from e
 
-    def resolve_cluster_auth(self) -> ClusterJwtConfig | None:
+    def resolve_cluster_auth(
+        self, *, oauth_enabled: bool = False
+    ) -> ClusterJwtConfig | None:
         """The cluster-JWT config, or ``None`` when the mode is not configured.
 
         Needs the credential slice as well as the cluster-JWT flags, because
         the two modes are mutually exclusive and that is checked here rather
         than at connection time — a deployment that configured both should
         fail at startup, not on its first tool call.
+
+        ``oauth_enabled`` is whether MCP OAuth resolved to an auth provider. It
+        selects the grant: with OAuth the caller's token is exchanged (per-user
+        identity); without it the server uses client credentials.
         """
         try:
             return resolve_cluster_jwt(
@@ -589,6 +596,7 @@ class CliParams:
                 password=self.credentials.get("password"),
                 client_cert_path=self.credentials.get("client_cert_path"),
                 client_key_path=self.credentials.get("client_key_path"),
+                oauth_enabled=oauth_enabled,
             )
         except ClusterAuthConfigError as e:
             raise click.UsageError(str(e)) from e
@@ -658,6 +666,7 @@ def build_settings(
     gated: GatedTools,
     oauth_enabled: bool,
     cluster_jwt_enabled: bool,
+    cluster_jwt_mode: str | None = None,
     serving: ServingConfig,
 ) -> dict[str, Any]:
     """Assemble the ``settings`` mapping the whole runtime reads.
@@ -688,7 +697,9 @@ def build_settings(
             "allowed_origins": list(cli.transport.allowed_origins),
             "allowed_hosts": list(cli.transport.allowed_hosts),
             **cli.oauth.as_settings(enabled=oauth_enabled),
-            **cli.cluster_jwt.as_settings(enabled=cluster_jwt_enabled),
+            **cli.cluster_jwt.as_settings(
+                enabled=cluster_jwt_enabled, mode=cluster_jwt_mode
+            ),
             **cli.embedding.as_settings(),
             "disabled_tools": gated.disabled,
             "confirmation_required_tools": gated.confirmation_required,

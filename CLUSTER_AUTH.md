@@ -11,23 +11,31 @@ MCP client ──JWT1──► MCP server ──credential──► Couchbase cl
 This document covers the second: how the server authenticates **to the
 cluster**.
 
-Three modes are supported:
+Four modes are supported:
 
 | Mode | Cluster identity | Configured with |
 | --- | --- | --- |
 | Username / password (default) | One database user | `CB_USERNAME` / `CB_PASSWORD` |
 | mTLS | The client certificate's user | `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` |
-| **JWT, client credentials** | One IdP-managed application identity | `CB_MCP_CLUSTER_JWT_*` |
+| **JWT, client credentials** | One IdP-managed application identity | `CB_MCP_CLUSTER_JWT_*`, MCP OAuth **off** |
+| **JWT, token exchange** | **Each calling end user** | `CB_MCP_CLUSTER_JWT_*`, MCP OAuth **on** |
+
+The two JWT modes share the same settings. Which one runs is decided by MCP
+OAuth, not by a separate switch:
+
+- **MCP OAuth configured** (`--transport=http` + `CB_MCP_OAUTH_JWT_*`): token
+  exchange. There is a user token, so the cluster sees that user.
+- **No MCP OAuth** (stdio, or HTTP without OAuth): client credentials. There
+  is no user token to exchange, so the cluster sees the application identity.
 
 JWT mode removes the long-lived cluster password from the deployment: the
 server fetches a short-lived, cluster-audienced token from your authorization
 server and renews it as it expires. The identity is managed — and revoked —
 in the IdP.
 
-> **This is one application identity, not per-user identity.** Every cluster
-> operation is attributed to the configured client, whichever end user caused
-> it. Per-user identity requires RFC 8693 token exchange of an incoming user
-> token and is not implemented here.
+> **Client credentials is one application identity, not per-user identity.**
+> Every cluster operation is attributed to the configured client, whichever end
+> user caused it. For per-user identity, use [token exchange](#token-exchange-per-user-identity).
 
 ---
 
@@ -37,9 +45,15 @@ in the IdP.
   for your IdP (`/settings/jwt`). Enterprise Edition only.
 - `couchbase` Python SDK 4.6.0 or later, for `JwtAuthenticator` and
   `Cluster.set_authenticator`. Enforced by the dependency floor.
-- An authorization server supporting the `client_credentials` grant with
+- An authorization server supporting the `client_credentials` grant (or, for
+  token exchange, the RFC 8693 `token-exchange` grant) with
   `client_secret_post` client authentication, able to mint a token audienced
   for the cluster.
+- **TLS to the cluster** (`couchbases://` plus `CB_CA_CERT_PATH` for a
+  self-signed CA). The SDK sends the JWT over KV with SASL OAUTHBEARER, which
+  the cluster only accepts on an encrypted connection: over plain
+  `couchbase://` every KV operation fails with an authentication error even
+  though HTTP services work.
 
 ---
 
@@ -75,7 +89,8 @@ Prefer the environment variables over the flags for the secret, so it does not
 reach the process table or your shell history.
 
 ```bash
-export CB_CONNECTION_STRING=couchbase://localhost
+export CB_CONNECTION_STRING=couchbases://localhost
+export CB_CA_CERT_PATH=/path/to/cluster-ca.pem
 export CB_MCP_CLUSTER_JWT_TOKEN_URL=https://auth.example.com/oauth/token
 export CB_MCP_CLUSTER_JWT_CLIENT_ID=couchbase-mcp-server
 export CB_MCP_CLUSTER_JWT_CLIENT_SECRET=...
@@ -101,9 +116,85 @@ it is not used to authenticate in this mode.
    renewal does not cost a reconnect.
 4. Direct REST calls to the Management, Query and Index services send
    `Authorization: Bearer <token>` instead of basic auth.
+5. Expiry is tracked on the wall clock, the clock the token's `exp` and the
+   cluster use. (The monotonic clock stops while a laptop sleeps or a VM is
+   paused, which would keep an expired token in use after resume.)
+6. If the cluster nevertheless **rejects** the cached token (KV authentication
+   failure, SQL++ error 2120, or REST 401, e.g. after clock skew or an IdP
+   signing-key rotation), the token is discarded and the tool call is retried
+   **once** with a fresh one. Only authentication failures are retried, never
+   authorization failures (403, SQL++ 13014): those are the identity lacking a
+   role, which a new token would not change. In token-exchange mode only the
+   calling user's token is discarded.
 
 The cache is per process. A `--workers N` deployment holds N independent
 caches and makes N token requests per renewal interval.
+
+---
+
+## Token exchange (per-user identity)
+
+When MCP OAuth is enabled, the server reaches the cluster **as the user who
+called the tool**:
+
+```
+user/agent ──JWT1 (aud = this MCP server)──► MCP server
+                                              │ RFC 8693 token exchange
+                                              │ subject_token = JWT1
+                                              ▼
+                                        authorization server
+                                              │ JWT2: same subject,
+                                              │ aud = cluster
+                                              ▼
+MCP server ──JWT2──► Couchbase cluster (that user's RBAC)
+```
+
+1. MCP OAuth validates JWT1 and gates tools by scope, exactly as in
+   [OAUTH.md](OAUTH.md).
+2. For a tool that needs the cluster, the server posts
+   `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` with JWT1 as
+   `subject_token`, its own client id and secret, and
+   `audience=<CB_MCP_CLUSTER_JWT_AUDIENCE>`.
+3. JWT2 is cached **per subject** (JWT1's `sub`) until 60 s before expiry,
+   and never beyond JWT1's own `exp`: a user whose MCP token expired cannot
+   keep reaching the cluster through the cache.
+4. Each user gets their own cluster connection in the process, renewed in
+   place with `set_authenticator`. REST calls send that user's JWT2.
+
+The server adds no claims and does no scope-to-role mapping: what the user can
+do in the cluster is decided entirely by the cluster's RBAC for that user.
+
+**Activation.** The same four settings as client credentials, with MCP OAuth
+enabled (`--transport=http` and `CB_MCP_OAUTH_JWT_*`).
+
+- It fails closed: a request without a validated OAuth token, a token without
+  `sub`, or a rejected exchange fails the tool call. There is no fallback
+  identity.
+
+```bash
+export CB_CONNECTION_STRING=couchbases://localhost
+export CB_CA_CERT_PATH=/path/to/cluster-ca.pem
+# Hop 1: validate JWT1
+export CB_MCP_OAUTH_JWT_JWKS_URI=https://idp.example.com/realms/x/protocol/openid-connect/certs
+export CB_MCP_OAUTH_JWT_ISSUER=https://idp.example.com/realms/x
+export CB_MCP_OAUTH_JWT_AUDIENCE=couchbase-mcp-server
+# Hop 2: exchange for JWT2
+export CB_MCP_CLUSTER_JWT_TOKEN_URL=https://idp.example.com/realms/x/protocol/openid-connect/token
+export CB_MCP_CLUSTER_JWT_CLIENT_ID=couchbase-mcp-server
+export CB_MCP_CLUSTER_JWT_CLIENT_SECRET=...
+export CB_MCP_CLUSTER_JWT_AUDIENCE=couchbase-cluster
+couchbase-mcp-server --transport=http
+```
+
+**Authorization-server notes (Keycloak 26.2+, standard token exchange):**
+
+- On the MCP server's confidential client, enable *Standard Token Exchange*
+  (`standard.token.exchange.enabled=true`).
+- JWT1 must list that client in its `aud`, or Keycloak rejects the exchange
+  with `invalid_request`/`Client is not within the token audience`. Add an
+  *Audience* mapper for it on the client the agent uses to get JWT1.
+- The exchanging client needs an *Audience* mapper for the cluster audience
+  (`couchbase-cluster`) so JWT2 carries it.
 
 ---
 
@@ -113,6 +204,11 @@ The cluster decides what the identity may do; the MCP server performs no
 mapping of its own. With JIT provisioning off, the token's `sub` must resolve
 to a pre-created external user. With JIT on, the cluster maps the token's
 `groups` / `roles` claims to cluster roles.
+
+In token-exchange mode the subject is the end user, so create (or JIT-map)
+one external user per person. With Keycloak, whose `sub` is a UUID, set the
+issuer's `subClaim` to `preferred_username` so external users can be named
+after the login.
 
 A client-credentials `sub` is often unergonomic as a username (Auth0, for
 example, issues `<client_id>@clients`). Use the issuer's identity-mapping
@@ -126,6 +222,9 @@ that literal name.
 | Symptom | Likely cause |
 | --- | --- |
 | `Incomplete cluster JWT configuration` at startup | One of the four required settings is missing. |
+| `HTTP 400 for the cluster token exchange` | The exchange is not enabled on the client, or JWT1's `aud` does not include the exchanging client. |
+| Every KV operation fails with an authentication error, HTTP tools work | Plain `couchbase://`; JWT over KV needs `couchbases://`. |
+| Key-value reads time out (`UnAmbiguousTimeoutException`) for one user only | That user has no role on the collection; the SDK cannot see it and retries until timeout instead of reporting access denied. |
 | `Cluster JWT settings cannot be combined with static cluster credentials` | `CB_PASSWORD` or a client certificate is still set. |
 | `Authorization server returned HTTP 401` | Wrong client id or secret, or the client is not authorised for this audience. |
 | `Could not reach the authorization server` | Network path or token URL. |

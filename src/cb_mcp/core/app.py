@@ -34,6 +34,7 @@ from ..audit import (
     warn_on_unauthenticated_http,
 )
 from ..audit.record import OUTCOME_ERROR, OUTCOME_SUCCESS
+from ..utils.cluster_auth_retry import wrap_with_cluster_auth_retry
 from ..utils.constants import (
     HEALTH_CHECK_PATH,
     LOGGER_NAMESPACE,
@@ -315,7 +316,11 @@ def build_app(
         annotations = spec.annotations.get(tool.__name__)
         tool_obj = FunctionTool.from_function(
             wrap_with_telemetry(
-                tool, server_id=spec.id, transport=str(settings.get("transport"))
+                # Inside telemetry, so one tool call still reports one event,
+                # with the outcome after any credential-refresh retry.
+                wrap_with_cluster_auth_retry(tool),
+                server_id=spec.id,
+                transport=str(settings.get("transport")),
             ),
             annotations=annotations,
         )

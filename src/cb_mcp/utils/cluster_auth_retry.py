@@ -1,0 +1,155 @@
+"""Recover once when the cluster rejects the server's cached credential.
+
+A cluster-JWT provider caches its token and renews it on its own expiry
+estimate. The cluster can stop accepting a token before that estimate says so:
+clock skew between hosts, the authorization server rotating its signing key
+out of the JWKS, or the cluster's JWT settings changing. Without recovery,
+every tool call then fails the same way until the cached token happens to
+expire or the process restarts.
+
+:func:`wrap_with_cluster_auth_retry` wraps a tool so that when a call fails
+because the cluster *rejected the credential*, it tells the active provider
+to discard its cached token and runs the call once more, which makes the
+provider fetch a fresh one. A second rejection propagates unchanged.
+
+Retrying is safe because an authentication rejection means the cluster
+refused the request before acting on it: no partial write can be repeated.
+Authorization failures — a valid identity lacking a role (HTTP 403, SQL++
+13014) — are deliberately *not* retried: a fresh token for the same identity
+would be refused the same way.
+
+Opt-in per provider through the optional capability
+:data:`CLUSTER_AUTH_REJECTED_CAPABILITY`. A provider without it (static
+username/password, mTLS) gets no retry: there is nothing to refresh, and
+re-sending a rejected password would only add a lockout attempt.
+
+Shared module: it must not import the Couchbase SDK (see
+``tests/unit/test_sdk_isolation.py``), so SDK errors are recognised by name
+and by their error context's attributes.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import logging
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import httpx
+from fastmcp import Context
+
+from .constants import LOGGER_NAMESPACE
+from .context import get_cluster_provider
+
+logger = logging.getLogger(f"{LOGGER_NAMESPACE}.utils.cluster_auth_retry")
+
+#: Optional provider capability: ``on_cluster_auth_rejected() -> bool``.
+#: Discards the cached credential for the current caller and returns True when
+#: the next attempt will use a different one (so a retry is worth making).
+CLUSTER_AUTH_REJECTED_CAPABILITY = "on_cluster_auth_rejected"
+
+#: SDK exception raised when KV (OAUTHBEARER) authentication is refused.
+_SDK_AUTHENTICATION_EXCEPTION = "AuthenticationException"
+#: SQL++ "Error authorizing against cluster ... Failure to authenticate user":
+#: the query service could not authenticate the credential it was given.
+_QUERY_AUTHENTICATION_FAILURE = 2120
+#: How a REST 401 reads once a tool has turned it into text. The REST tools
+#: fail over across nodes and report the per-node errors as a message
+#: (``Failed to reach any host ...: Client error '401 Unauthorized' ...``), so
+#: the original ``httpx.HTTPStatusError`` is not always in the chain. These are
+#: the two exact forms this codebase produces: httpx's ``raise_for_status``
+#: text and the tools' own ``<path> rejected the request (401)``.
+_REST_401_MARKERS = ("401 Unauthorized", "rejected the request (401)")
+
+
+def _chain(exc: BaseException) -> Iterator[BaseException]:
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def _is_rejection(exc: BaseException) -> bool:
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == httpx.codes.UNAUTHORIZED
+    if any(marker in str(exc) for marker in _REST_401_MARKERS):
+        return True
+    module = type(exc).__module__ or ""
+    if not module.startswith("couchbase"):
+        return False
+    if type(exc).__name__ == _SDK_AUTHENTICATION_EXCEPTION:
+        return True
+    context = getattr(exc, "context", None) or getattr(exc, "error_context", None)
+    return getattr(context, "first_error_code", None) == _QUERY_AUTHENTICATION_FAILURE
+
+
+def is_cluster_auth_rejection(exc: BaseException) -> bool:
+    """True when ``exc`` (or anything it was raised from) means the cluster
+    refused the credential itself, as opposed to refusing an operation."""
+    return any(_is_rejection(e) for e in _chain(exc))
+
+
+def _find_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Context | None:
+    for value in (*args, *kwargs.values()):
+        if isinstance(value, Context):
+            return value
+    return None
+
+
+def _discard_rejected_credential(ctx: Context | None, tool_name: str) -> bool:
+    """Ask the provider to drop its credential. True if a retry is worthwhile."""
+    if ctx is None:
+        return False
+    try:
+        provider = get_cluster_provider(ctx)
+    except Exception:  # no lifespan context (e.g. a direct unit-test call)
+        return False
+    discard = getattr(provider, CLUSTER_AUTH_REJECTED_CAPABILITY, None)
+    if discard is None or not discard():
+        return False
+    logger.warning(
+        "Cluster rejected the cached credential during %s; discarded it and "
+        "retrying once with a fresh token",
+        tool_name,
+    )
+    return True
+
+
+def wrap_with_cluster_auth_retry(func: Callable[..., Any]) -> Callable[..., Any]:
+    """Wrap a tool to retry once after the cluster rejects its credential.
+
+    ``functools.wraps`` keeps the name, docstring and signature, so FastMCP
+    derives the same schema. Any other exception propagates unchanged.
+    """
+    name = func.__name__
+
+    if inspect.iscoroutinefunction(func):
+
+        @functools.wraps(func)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await func(*args, **kwargs)
+            except Exception as exc:
+                if not is_cluster_auth_rejection(exc):
+                    raise
+                if not _discard_rejected_credential(_find_ctx(args, kwargs), name):
+                    raise
+            return await func(*args, **kwargs)
+
+        return async_wrapper
+
+    @functools.wraps(func)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return func(*args, **kwargs)
+        except Exception as exc:
+            if not is_cluster_auth_rejection(exc):
+                raise
+            if not _discard_rejected_credential(_find_ctx(args, kwargs), name):
+                raise
+        return func(*args, **kwargs)
+
+    return wrapper

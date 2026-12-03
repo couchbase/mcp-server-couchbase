@@ -61,6 +61,7 @@ EXPECTED_LOGGER_NAMES = {
     "cb_mcp.utils.cli": "couchbase.mcp.utils.cli",
     "cb_mcp.utils.config": "couchbase.mcp.utils.config",
     "cb_mcp.utils.elicitation": "couchbase.mcp.utils.elicitation",
+    "cb_mcp.utils.cluster_auth_retry": "couchbase.mcp.utils.cluster_auth_retry",
     "cb_mcp.utils.environment": "couchbase.mcp.utils.environment",
     "cb_mcp.utils.logging": "couchbase.mcp.utils.logging",
     "cb_mcp.utils.query_limits": "couchbase.mcp.utils.query_limits",
