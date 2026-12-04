@@ -18,6 +18,7 @@ from cb_mcp.tools.operational.kv import (
     lookup_subdocument,
     mutate_subdocument,
 )
+from cb_mcp.utils.constants import MAX_ERROR_MESSAGE_LENGTH
 from cb_mcp.utils.operational.kv_utils import kv_error, kv_error_message
 from cb_mcp.utils.responses import error_message
 
@@ -132,3 +133,20 @@ def test_mutate_subdocument_error_is_short_and_flagged_failed() -> None:
     assert result["success"] is False
     assert result["error"].startswith("PathNotFoundException: path not found")
     _assert_no_addresses(result["error"])
+
+
+def test_mutate_subdocument_error_with_a_long_path_stays_within_the_cap() -> None:
+    collection = MagicMock()
+    exc = _with_context(PathNotFoundException, "path not found")
+    exc._context = SimpleNamespace(first_error_index=0, key="d")
+    collection.mutate_in.side_effect = exc
+    ctx, cluster = _ctx(collection)
+    long_path = "a" * 600
+    with patch(
+        "cb_mcp.tools.operational.kv.get_cluster_connection", return_value=cluster
+    ):
+        result = mutate_subdocument(
+            ctx, "b", "s", "c", "d", replace_specs=[{"path": long_path, "value": 1}]
+        )
+    assert result["success"] is False
+    assert len(result["error"]) <= MAX_ERROR_MESSAGE_LENGTH
