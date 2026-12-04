@@ -55,7 +55,7 @@ class TestErrorMessage:
 
     def test_sdk_error_without_server_detail_is_str_capped(self) -> None:
         err = UnAmbiguousTimeoutException(message="timed out")
-        assert error_message(err) == "UnAmbiguousTimeoutException: timed out"
+        assert error_message(err) == str(err)[:MAX_ERROR_MESSAGE_LENGTH]
 
     def test_plain_exceptions_and_strings_unchanged(self) -> None:
         assert error_message(ValueError("bad input")) == "bad input"

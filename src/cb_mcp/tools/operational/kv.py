@@ -34,8 +34,13 @@ from ...utils.operational.cas_utils import add_cas_option
 from ...utils.operational.cas_utils import with_cas as add_cas
 from ...utils.operational.connection import connect_to_bucket, format_keyspace
 from ...utils.operational.context import get_cluster_connection
-from ...utils.operational.kv_utils import expiry_info, kv_error, sdk_kv_options
-from ...utils.responses import error_message, tool_error, tool_success
+from ...utils.operational.kv_utils import (
+    expiry_info,
+    kv_error,
+    kv_error_message,
+    sdk_kv_options,
+)
+from ...utils.responses import tool_error, tool_success
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.kv")
 
@@ -100,6 +105,10 @@ def get_document_by_id(
         return add_cas(response, result) if with_cas else response
     except Exception as e:
         logger.error(f"Error getting document from {keyspace}: {e}", exc_info=True)
+        if isinstance(e, CouchbaseException):
+            # str() of an SDK error embeds node/client addresses and the SDK
+            # build path; raise only the exception name and message (DA-2573).
+            raise RuntimeError(kv_error_message(e)) from e
         raise
 
 
@@ -306,7 +315,7 @@ def document_exists_by_id(
         logger.error(
             f"Error checking document existence in {keyspace}: {e}", exc_info=True
         )
-        return tool_error(e)
+        return tool_error(kv_error_message(e))
 
 
 def touch_document_by_id(
@@ -360,10 +369,10 @@ def touch_document_by_id(
         return response
     except DocumentNotFoundException as e:
         logger.warning(f"Document not found in {keyspace}: {e}")
-        return tool_error(e)
+        return tool_error(kv_error_message(e))
     except Exception as e:
         logger.error(f"Error touching document in {keyspace}: {e}", exc_info=True)
-        return tool_error(e)
+        return tool_error(kv_error_message(e))
 
 
 def get_and_touch_document_by_id(
@@ -412,12 +421,12 @@ def get_and_touch_document_by_id(
         return response
     except DocumentNotFoundException as e:
         logger.warning(f"Document not found in {keyspace}: {e}")
-        return tool_error(e)
+        return tool_error(kv_error_message(e))
     except Exception as e:
         logger.error(
             f"Error getting and touching document in {keyspace}: {e}", exc_info=True
         )
-        return tool_error(e)
+        return tool_error(kv_error_message(e))
 
 
 def insert_document_by_id(
@@ -561,7 +570,7 @@ def _lookup_expiry(result: Any, index: int) -> dict[str, Any] | None:
     try:
         return expiry_info(result.content_as[int](index))
     except CouchbaseException as e:
-        return {"error": error_message(e)}
+        return {"error": kv_error_message(e)}
 
 
 def lookup_subdocument(
@@ -673,7 +682,7 @@ def lookup_subdocument(
         logger.error(
             f"Error performing sub-document lookup in {keyspace}: {e}", exc_info=True
         )
-        return {"error": error_message(e)}
+        return {"error": kv_error_message(e)}
 
     response: dict[str, Any] = {}
     for index, (op, path) in enumerate(spec_meta):
@@ -686,7 +695,7 @@ def lookup_subdocument(
                 # JSON type it is (get), or the element count (count).
                 bucket_for_op[path] = {"value": result.content_as[lambda v: v](index)}
         except CouchbaseException as e:
-            bucket_for_op[path] = {"error": error_message(e)}
+            bucket_for_op[path] = {"error": kv_error_message(e)}
 
     if with_expiry:
         response["expiry"] = _lookup_expiry(result, expiry_index)
@@ -853,6 +862,8 @@ def mutate_subdocument(
     for every category except replace_specs, remove_paths and array_insert_specs, which
     always require the full path (for array_insert, the array itself) to already exist.
     The server doesn't support create_parents on array inserts, so it is ignored for them.
+    Note: with store_semantics "UPSERT", when the document is created by this call the
+    missing parent paths are created as well, even if create_parents is False.
 
     durability: how durable the write must be before the tool reports success:
     "NONE", "MAJORITY", "MAJORITY_AND_PERSIST_TO_ACTIVE" or "PERSIST_TO_MAJORITY".
