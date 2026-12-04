@@ -616,3 +616,13 @@ class TestDisableX509StrictOption:
             ["--disable-x509-strict"], env={self.ENV_VAR: "false"}
         )
         assert settings[self.KEY] is True
+
+    def test_invalid_env_value_names_the_env_var(self):
+        """A bad value from the environment must name the variable it came
+        from, not only the CLI flag the operator never passed (DA-2577)."""
+        result = CliRunner().invoke(
+            mcp_server.main, [], env={self.ENV_VAR: "maybe"}, catch_exceptions=False
+        )
+        assert result.exit_code == 2
+        assert self.ENV_VAR in result.output
+        assert "'maybe' is not a valid boolean" in result.output

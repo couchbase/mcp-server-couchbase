@@ -15,6 +15,7 @@ Usage::
 from logging import getLogger
 
 import click
+from click.core import ParameterSource
 
 from .constants import LOGGER_NAMESPACE
 from .logging import (
@@ -25,6 +26,38 @@ from .logging import (
 )
 
 logger = getLogger(f"{LOGGER_NAMESPACE}.utils.cli")
+
+
+class EnvAwareBool(click.types.BoolParamType):
+    """Click's ``BOOL`` type, but an invalid value read from the environment
+    names the environment variable rather than only the CLI flag.
+
+    Click converts the value before any ``callback`` runs, so a callback cannot
+    reword the error; the type is the only place to do it. Click records the
+    parameter's source before converting, which is how the environment case is
+    told apart from a value passed on the command line.
+    """
+
+    def convert(self, value, param, ctx):  # type: ignore[override]
+        try:
+            return super().convert(value, param, ctx)
+        except click.BadParameter as e:
+            if (
+                ctx is None
+                or param is None
+                or not param.envvar
+                or param.name is None
+                or ctx.get_parameter_source(param.name)
+                is not ParameterSource.ENVIRONMENT
+            ):
+                raise
+            envvar = param.envvar if isinstance(param.envvar, str) else param.envvar[0]
+            raise click.BadParameter(
+                e.message,
+                ctx=ctx,
+                param=param,
+                param_hint=f"'{envvar}' (environment variable for '{param.opts[0]}')",
+            ) from None
 
 
 def validate_log_level(
