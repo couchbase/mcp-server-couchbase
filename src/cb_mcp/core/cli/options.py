@@ -17,6 +17,7 @@ from collections.abc import Callable
 import click
 
 from ...utils.cli import (
+    EnvAwareBool,
     validate_allowed_hosts,
     validate_allowed_origins,
     validate_log_level,
@@ -92,7 +93,7 @@ credential_options = compose(
         "--disable-x509-strict",
         "disable_x509_strict",
         envvar="CB_TLS_DISABLE_X509_STRICT",
-        type=bool,
+        type=EnvAwareBool(),
         is_flag=True,
         default=False,
         help="Turn off only the strict X.509 (RFC 5280) check of the server certificate chain on the REST calls; the chain and host name are still verified. Strict checking is on by default. A private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later; the recommended fix is to reissue the CA. WARNING: setting this is NOT advisable and is entirely at your own risk, as it weakens TLS protection against forged certificates and man-in-the-middle attacks.",
