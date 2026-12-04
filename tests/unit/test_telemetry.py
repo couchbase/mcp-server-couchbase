@@ -75,7 +75,7 @@ class TestWrapWithTelemetry:
         assert wrapped("secret") == "ran secret"
 
         (event,) = fake_logger.events
-        assert event["activity_type"] == "tool_call"
+        assert event["activity_type"] == "mcp_tool_call"
         assert event["tool"] == "tool"
         assert event["server"] == "operational"
         assert event["transport"] == "stdio"
