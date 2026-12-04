@@ -10,6 +10,7 @@ from couchbase.exceptions import (
     DocumentNotFoundException,
     InvalidArgumentException,
     PathNotFoundException,
+    SubdocumentErrorContext,
 )
 
 from cb_mcp.tools.operational.kv import (
@@ -33,14 +34,32 @@ def _ctx(collection):
     ), cluster
 
 
+_NODE = "10.0.0.1:11210"
+_CLIENT = "10.0.0.2:54321"
+
+
 def _with_context(exc_cls, message):
-    exc = exc_cls(message=message)
-    exc._context = SimpleNamespace(first_error_index=None, key="d")
-    return exc
+    """An SDK exception carrying a real sub-document error context whose str()
+    includes the node and client addresses, as a live failure's does."""
+    return exc_cls(
+        message=message,
+        context=SubdocumentErrorContext(
+            key="d",
+            status_code=1,
+            last_dispatched_to=_NODE,
+            last_dispatched_from=_CLIENT,
+        ),
+    )
+
+
+def _assert_no_addresses(text: str) -> None:
+    assert _NODE not in text
+    assert _CLIENT not in text
 
 
 def test_kv_error_message_drops_context_to_name_and_message() -> None:
     exc = _with_context(DocumentNotFoundException, "document not found")
+    assert _NODE in str(exc)  # the raw SDK text does leak the address
     msg = kv_error_message(exc)
     assert msg == "DocumentNotFoundException: document not found"
 
@@ -80,6 +99,7 @@ def test_get_document_by_id_raises_short_message() -> None:
     ):
         get_document_by_id(ctx, "b", "s", "c", "d")
     assert str(raised.value) == "DocumentNotFoundException: document not found"
+    _assert_no_addresses(str(raised.value))
     assert isinstance(raised.value.__cause__, DocumentNotFoundException)
 
 
@@ -94,6 +114,7 @@ def test_lookup_subdocument_error_is_short() -> None:
     ):
         result = lookup_subdocument(ctx, "b", "s", "c", "d", get_paths=["a"])
     assert result["error"] == "DocumentNotFoundException: document not found"
+    _assert_no_addresses(result["error"])
 
 
 def test_mutate_subdocument_error_is_short_and_flagged_failed() -> None:
@@ -110,4 +131,4 @@ def test_mutate_subdocument_error_is_short_and_flagged_failed() -> None:
         )
     assert result["success"] is False
     assert result["error"].startswith("PathNotFoundException: path not found")
-    assert "10." not in result["error"]
+    _assert_no_addresses(result["error"])
