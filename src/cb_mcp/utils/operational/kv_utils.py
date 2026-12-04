@@ -6,11 +6,12 @@ from typing import Any
 from couchbase.durability import ServerDurability
 from couchbase.exceptions import (
     CasMismatchException,
+    CouchbaseException,
     DurabilityImpossibleException,
     DurabilitySyncWriteAmbiguousException,
 )
 
-from ...utils.responses import tool_error
+from ...utils.responses import error_message, tool_error
 from .cas_utils import cas_error, result_cas, with_cas  # noqa: F401
 from .constants import DURABILITY_LEVELS
 
@@ -21,6 +22,28 @@ class KvOptionError(ValueError):
     def __init__(self, message: str, code: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+def kv_error_message(error: Exception | str) -> str:
+    """Condense a KV or sub-document failure into ``ExceptionName: message``.
+
+    ``str()`` of a Couchbase SDK key-value exception embeds its error context: the
+    data node and MCP host addresses and the SDK build path (DA-2573). The KV
+    tools report only the exception name and the SDK's message instead. Anything
+    that is not an SDK exception (an argument error, a plain string) goes through
+    the shared ``error_message`` unchanged.
+
+    This is used only by the KV tools, so the error output of every other tool
+    (query, search, index and collection management) is not affected.
+    """
+    if isinstance(error, CouchbaseException):
+        name = type(error).__name__
+        try:
+            detail = error.message
+        except Exception:
+            detail = None
+        return error_message(f"{name}: {detail}" if detail else name)
+    return error_message(error)
 
 
 def kv_error(error: Exception) -> dict[str, Any]:
@@ -41,7 +64,8 @@ def kv_error(error: Exception) -> dict[str, Any]:
             code = "sync_write_ambiguous"
         else:
             code = None
-    return tool_error(error, code=code) if code else tool_error(error)
+    message = kv_error_message(error)
+    return tool_error(message, code=code) if code else tool_error(message)
 
 
 def sdk_kv_options(

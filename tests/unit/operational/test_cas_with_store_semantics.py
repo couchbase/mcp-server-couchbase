@@ -41,28 +41,22 @@ def _call(**kwargs):
     return result, collection
 
 
-def test_cas_with_insert_is_rejected_before_the_cluster_is_touched() -> None:
-    result, collection = _call(cas="7", store_semantics="INSERT")
+@pytest.mark.parametrize("semantics", ["INSERT", "UPSERT"])
+def test_cas_with_creating_semantics_is_rejected_before_the_cluster(semantics) -> None:
+    result, collection = _call(cas="7", store_semantics=semantics)
 
     assert "cas cannot be combined" in result["error"]
+    assert semantics in result["error"]
     collection.mutate_in.assert_not_called()
 
 
-@pytest.mark.parametrize("semantics", [None, "REPLACE", "UPSERT"])
+@pytest.mark.parametrize("semantics", [None, "REPLACE"])
 def test_cas_with_the_other_semantics_is_allowed(semantics) -> None:
     result, collection = _call(cas="7", store_semantics=semantics)
 
     assert "error" not in result
     options = collection.mutate_in.call_args.args[2]
     assert options["cas"] == 7
-
-
-def test_both_reach_the_sdk_together() -> None:
-    _, collection = _call(cas="7", store_semantics="UPSERT")
-
-    options = collection.mutate_in.call_args.args[2]
-    assert options["cas"] == 7
-    assert options["store_semantics"] == StoreSemantics.UPSERT
 
 
 def test_insert_without_a_cas_is_unchanged() -> None:
@@ -77,14 +71,14 @@ def test_insert_without_a_cas_is_unchanged() -> None:
 def test_cas_durability_expiry_and_semantics_reach_the_sdk_together() -> None:
     _, collection = _call(
         cas="7",
-        store_semantics="UPSERT",
+        store_semantics="REPLACE",
         durability="MAJORITY",
         expiry_seconds=60,
     )
 
     options = collection.mutate_in.call_args.args[2]
     assert options["cas"] == 7
-    assert options["store_semantics"] == StoreSemantics.UPSERT
+    assert options["store_semantics"] == StoreSemantics.REPLACE
     assert isinstance(options["durability"], ServerDurability)
     assert options["expiry"] == timedelta(seconds=60)
     # The silent-drop trap: the wrong key must never be sent.

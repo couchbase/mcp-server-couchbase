@@ -250,7 +250,7 @@ class TestSubDocumentLookupIn:
             )
 
         assert result["exists"]["bad.path"] == {
-            "error": str(PathMismatchException("Path mismatch.")),
+            "error": "PathMismatchException: Path mismatch.",
         }
 
     def test_no_paths_returns_error(self) -> None:

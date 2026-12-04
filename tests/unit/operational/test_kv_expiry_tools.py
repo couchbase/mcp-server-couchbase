@@ -59,6 +59,29 @@ class TestDocumentExists:
         assert result == {"exists": False}
         assert "error" not in result
 
+    def test_absent_document_never_reports_a_cas(self) -> None:
+        """The server can return the old CAS for an expired or deleted document."""
+        ctx, cluster, collection = _make_ctx_with_collection()
+        collection.exists.return_value = SimpleNamespace(exists=False, cas=8843328)
+
+        with patch(
+            "cb_mcp.tools.operational.kv.get_cluster_connection", return_value=cluster
+        ):
+            result = document_exists_by_id(ctx, "b", "s", "c", "doc1")
+
+        assert result == {"exists": False}
+
+    def test_present_document_reports_its_cas(self) -> None:
+        ctx, cluster, collection = _make_ctx_with_collection()
+        collection.exists.return_value = SimpleNamespace(exists=True, cas=8843328)
+
+        with patch(
+            "cb_mcp.tools.operational.kv.get_cluster_connection", return_value=cluster
+        ):
+            result = document_exists_by_id(ctx, "b", "s", "c", "doc1")
+
+        assert result == {"exists": True, "cas": "8843328"}
+
     def test_server_failure_is_distinguishable_from_absence(self) -> None:
         """A false 'exists' must never be how a failure is reported."""
         ctx, cluster, collection = _make_ctx_with_collection()
