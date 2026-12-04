@@ -995,6 +995,30 @@ class TestConnectionModule:
             self._assert_waits_on_key_value_only(mock_cluster)
             assert result == mock_cluster
 
+    def test_connect_to_couchbase_cluster_encrypted_client_key(self, tmp_path) -> None:
+        """An encrypted key fails with a readable error before the SDK is touched."""
+        key_file = tmp_path / "client.key"
+        key_file.write_text("-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc\n")
+        with (
+            patch(
+                "cb_mcp.utils.operational.connection.CertificateAuthenticator"
+            ) as mock_cert_auth,
+            patch("cb_mcp.utils.operational.connection.Cluster") as mock_cluster_class,
+            patch(
+                "cb_mcp.utils.operational.connection.os.path.exists", return_value=True
+            ),
+            pytest.raises(ValueError, match="Client key is encrypted"),
+        ):
+            connect_to_couchbase_cluster(
+                connection_string="couchbases://localhost",
+                username="admin",
+                password="password",
+                client_cert_path="/path/to/client.pem",
+                client_key_path=str(key_file),
+            )
+        mock_cert_auth.assert_not_called()
+        mock_cluster_class.assert_not_called()
+
     def test_connect_to_couchbase_cluster_missing_cert_file(self) -> None:
         """Verify FileNotFoundError raised when cert files don't exist."""
         with (

@@ -107,7 +107,8 @@ credential_options = compose(
         "--client-key-path",
         "client_key_path",
         envvar="CB_CLIENT_KEY_PATH",
-        help="Path to the client certificate key file used for mTLS authentication.",
+        help="Path to the client certificate key file used for mTLS authentication. "
+        "Must be an unencrypted key: passphrase-protected keys are not supported.",
     ),
 )
 """Couchbase cluster credentials and TLS material. Per-server: a server backed by a different service should define its own rather than reuse these."""
