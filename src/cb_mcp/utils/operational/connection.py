@@ -9,6 +9,7 @@ from couchbase.diagnostics import ServiceType
 from couchbase.options import ClusterOptions
 
 from ...servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
+from .connection_string import ENCRYPTED_CLIENT_KEY_MESSAGE, client_key_is_encrypted
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.utils.connection")
 
@@ -39,6 +40,11 @@ def connect_to_couchbase_cluster(
                 raise FileNotFoundError(
                     f"Client certificate files not found at {os.path.basename(client_cert_path)} or {os.path.basename(client_key_path)}."
                 )
+
+            # The SDK has no passphrase option and only reports a raw TLS error
+            # (PEM_R_BAD_PASSWORD_READ) for an encrypted key.
+            if client_key_is_encrypted(client_key_path):
+                raise ValueError(ENCRYPTED_CLIENT_KEY_MESSAGE)
 
             auth = CertificateAuthenticator(
                 cert_path=client_cert_path,

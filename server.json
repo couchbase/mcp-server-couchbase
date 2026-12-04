@@ -61,7 +61,7 @@
         },
         {
           "name": "CB_CLIENT_KEY_PATH",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -117,7 +117,7 @@
         },
         {
           "name": "CB_MCP_ALLOWED_HOSTS",
-          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the bound address are always allowed, but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -440,7 +440,7 @@
         {
           "type": "named",
           "name": "--client-key-path",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -908,7 +908,7 @@
         },
         {
           "name": "CB_MCP_ALLOWED_HOSTS",
-          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the bound address are always allowed, but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -1545,7 +1545,7 @@
         },
         {
           "name": "CB_CLIENT_KEY_PATH",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -1601,7 +1601,7 @@
         },
         {
           "name": "CB_MCP_ALLOWED_HOSTS",
-          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the bound address are always allowed, but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -1991,7 +1991,7 @@
         },
         {
           "name": "CB_MCP_ALLOWED_HOSTS",
-          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the bound address are always allowed, but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
           "isRequired": false,
           "format": "string",
           "isSecret": false

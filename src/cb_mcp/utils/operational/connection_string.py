@@ -16,6 +16,37 @@ from ..constants import LOGGER_NAMESPACE
 logger = logging.getLogger(f"{LOGGER_NAMESPACE}.utils.connection_string")
 
 
+ENCRYPTED_CLIENT_KEY_MESSAGE = (
+    "Client key is encrypted; the operational server does not support encrypted "
+    "private keys. Use an unencrypted client key."
+)
+
+
+def client_key_is_encrypted(key_path: str) -> bool:
+    """Whether the PEM file at *key_path* holds a passphrase-protected private key.
+
+    Looks for the PKCS#8 ``ENCRYPTED PRIVATE KEY`` header or the legacy
+    ``Proc-Type: 4,ENCRYPTED`` line. An unreadable file reports ``False`` so the
+    caller's own error for it (missing, bad permissions) is what the user sees.
+    """
+    try:
+        with open(key_path, errors="ignore") as f:
+            head = f.read(65536)
+    except OSError:
+        return False
+    return "BEGIN ENCRYPTED PRIVATE KEY" in head or "Proc-Type: 4,ENCRYPTED" in head
+
+
+def _reject_key_passphrase() -> str:
+    """``load_cert_chain`` password callback: there is no passphrase to give.
+
+    Without a callback, Python's ``ssl`` leaves an encrypted key to OpenSSL's
+    default handler, which waits on the terminal for a passphrase; under stdio
+    nobody can answer and the REST call hangs.
+    """
+    raise ValueError(ENCRYPTED_CLIENT_KEY_MESSAGE)
+
+
 def uses_client_cert(settings: Mapping[str, Any]) -> bool:
     """Whether *settings* select client-certificate (mTLS) authentication.
 
@@ -260,5 +291,5 @@ def rest_client_auth(
                 f"Client certificate files not found at {os.path.basename(cert_path)} "
                 f"or {os.path.basename(key_path)}."
             )
-        context.load_cert_chain(cert_path, key_path)
+        context.load_cert_chain(cert_path, key_path, password=_reject_key_passphrase)
     return context, auth
