@@ -81,7 +81,7 @@ def send_tool_call_event(
         try:
             telemetry_logger.log_event(
                 {
-                    "activity_type": "mcp_tool_call",
+                    "activity_type": "tool_call",
                     "tool": tool_name,
                     "server": server_id,
                     "transport": transport,
