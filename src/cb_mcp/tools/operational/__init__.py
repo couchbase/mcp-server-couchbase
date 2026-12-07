@@ -445,6 +445,8 @@ __all__ = [
     # Tool annotations
     "TOOL_ANNOTATIONS",
     "TOOL_SCOPE_HINTS",
+    # Per-tool error formatting (read by servers/operational/spec.py)
+    "TOOL_ERROR_FORMATTERS",
     # Convenience
     "ALL_TOOLS",
     "get_tools",
