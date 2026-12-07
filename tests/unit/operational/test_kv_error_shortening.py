@@ -137,8 +137,12 @@ def test_mutate_subdocument_error_is_short_and_flagged_failed() -> None:
 
 def test_mutate_subdocument_error_with_a_long_path_stays_within_the_cap() -> None:
     collection = MagicMock()
-    exc = _with_context(PathNotFoundException, "path not found")
-    exc._context = SimpleNamespace(first_error_index=0, key="d")
+    # A real context, not a stand-in: mutate_subdocument logs str(e), and the
+    # SDK's __str__ calls methods a SimpleNamespace does not have.
+    exc = PathNotFoundException(
+        message="path not found",
+        context=SubdocumentErrorContext(key="d", status_code=1, first_error_index=0),
+    )
     collection.mutate_in.side_effect = exc
     ctx, cluster = _ctx(collection)
     long_path = "a" * 600
@@ -150,3 +154,8 @@ def test_mutate_subdocument_error_with_a_long_path_stays_within_the_cap() -> Non
         )
     assert result["success"] is False
     assert len(result["error"]) <= MAX_ERROR_MESSAGE_LENGTH
+    # The spec detail was appended before capping, so the cap is what kept it short.
+    assert result["error"].startswith(
+        "PathNotFoundException: path not found (spec 0: aaa"
+    )
+    assert result["error"].endswith("... [truncated]")
