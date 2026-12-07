@@ -175,6 +175,7 @@ _BUCKET_ERROR = "BucketNotFoundException: Failed to open bucket"
 @pytest.mark.parametrize(
     ("tool", "extra"),
     [
+        pytest.param(get_document_by_id, {}, id="get"),
         pytest.param(upsert_document_by_id, {"document_content": {}}, id="upsert"),
         pytest.param(insert_document_by_id, {"document_content": {}}, id="insert"),
         pytest.param(replace_document_by_id, {"document_content": {}}, id="replace"),
@@ -192,22 +193,11 @@ _BUCKET_ERROR = "BucketNotFoundException: Failed to open bucket"
         ),
     ],
 )
-def test_missing_bucket_error_is_short(tool, extra) -> None:
-    """Opening the bucket fails before any document call. That error is
-    shortened too, not passed through as the raw SDK text with its build
-    path (DA-2573, retest on 1.1.1rc4)."""
-    ctx, cluster = _ctx(MagicMock())
-    cluster.bucket.side_effect = BucketNotFoundException(
-        message="Failed to open bucket"
-    )
-    with patch(
-        "cb_mcp.tools.operational.kv.get_cluster_connection", return_value=cluster
-    ):
-        result = tool(ctx, "no_such_bucket", "s", "c", "d", **extra)
-    assert result["error"] == _BUCKET_ERROR
-
-
-def test_get_document_by_id_missing_bucket_raises_short_message() -> None:
+def test_missing_bucket_raises_short_message(tool, extra) -> None:
+    """Opening the bucket fails before any document call. The tool still
+    raises, so the client gets an error result rather than ``success: false``
+    (the integration suite requires that), but with the short message instead
+    of the raw SDK text and its build path (DA-2573, retest on 1.1.1rc4)."""
     ctx, cluster = _ctx(MagicMock())
     cluster.bucket.side_effect = BucketNotFoundException(
         message="Failed to open bucket"
@@ -219,6 +209,6 @@ def test_get_document_by_id_missing_bucket_raises_short_message() -> None:
         ),
         pytest.raises(RuntimeError) as raised,
     ):
-        get_document_by_id(ctx, "no_such_bucket", "s", "c", "d")
+        tool(ctx, "no_such_bucket", "s", "c", "d", **extra)
     assert str(raised.value) == _BUCKET_ERROR
     assert isinstance(raised.value.__cause__, BucketNotFoundException)

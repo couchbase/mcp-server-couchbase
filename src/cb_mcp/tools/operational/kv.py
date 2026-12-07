@@ -54,6 +54,23 @@ STORE_SEMANTICS: dict[str, StoreSemantics] = {
 }
 
 
+def _open_bucket(cluster: Any, bucket_name: str) -> Any:
+    """Open ``bucket_name``, raising a short error if that fails (DA-2573).
+
+    A bucket that cannot be opened (for example one that does not exist) is
+    reported as a tool error, not as a ``{"success": False}`` result: the
+    integration suite requires that, so the call stays outside each tool's
+    ``try``. Only the text is changed. ``str()`` of the SDK exception carries
+    the SDK build path and is under the 500-character cap, so the shared
+    wrapper would pass it through unchanged; this raises ``ExceptionName:
+    message`` instead, chained to the original.
+    """
+    try:
+        return connect_to_bucket(cluster, bucket_name)
+    except CouchbaseException as e:
+        raise RuntimeError(kv_error_message(e)) from e
+
+
 def get_document_by_id(
     ctx: Context,
     bucket_name: str,
@@ -84,9 +101,8 @@ def get_document_by_id(
 
     keyspace = format_keyspace(bucket_name, scope_name, collection_name)
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Getting document from {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         if not with_expiry:
@@ -167,9 +183,8 @@ def upsert_document_by_id(
         return kv_error(e)
 
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Upserting document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         if options is None:
@@ -231,9 +246,8 @@ def delete_document_by_id(
         return kv_error(e)
 
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Deleting document from {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         if options is None:
@@ -301,9 +315,8 @@ def document_exists_by_id(
     """
     keyspace = format_keyspace(bucket_name, scope_name, collection_name)
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Checking existence of document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         result = collection.exists(document_id)
@@ -360,9 +373,8 @@ def touch_document_by_id(
         return tool_error(e, code=INVALID_EXPIRY_CODE)
 
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Touching document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         result = collection.touch(document_id, expiry)
@@ -413,9 +425,8 @@ def get_and_touch_document_by_id(
         return tool_error(e, code=INVALID_EXPIRY_CODE)
 
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Getting and touching document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         result = collection.get_and_touch(document_id, expiry)
@@ -475,9 +486,8 @@ def insert_document_by_id(
         return kv_error(e)
 
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Inserting document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         if options is None:
@@ -557,9 +567,8 @@ def replace_document_by_id(
         return kv_error(e)
 
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Replacing document in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         if options is None:
@@ -680,9 +689,9 @@ def lookup_subdocument(
         specs.append(subdoc.get("$document.exptime", xattr=True))
 
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
+
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Performing sub-document lookup in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         result = collection.lookup_in(document_id, specs)
@@ -1024,9 +1033,9 @@ def mutate_subdocument(
         }
 
     cluster = get_cluster_connection(ctx)
+    bucket = _open_bucket(cluster, bucket_name)
+
     try:
-        # Inside the try so a missing bucket's error is shortened too (DA-2573).
-        bucket = connect_to_bucket(cluster, bucket_name)
         logger.debug(f"Performing sub-document mutation in {keyspace}")
         collection = bucket.scope(scope_name).collection(collection_name)
         if options is None:
