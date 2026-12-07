@@ -154,7 +154,9 @@ def prepare_tools_for_registration(
 
     final_tools: list[Callable] = []
     for tool in enabled_tools:
-        wrapped = wrap_with_error_shortening(tool)
+        wrapped = wrap_with_error_shortening(
+            tool, formatter=spec.error_formatters.get(tool.__name__)
+        )
         if tool.__name__ in active_confirmation_tool_names:
             wrapped = wrap_with_confirmation(wrapped)
         if enforce_scopes:
