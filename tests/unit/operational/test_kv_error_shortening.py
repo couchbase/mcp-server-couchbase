@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from couchbase.exceptions import (
+    BucketNotFoundException,
     DocumentNotFoundException,
     InvalidArgumentException,
     PathNotFoundException,
@@ -14,9 +15,16 @@ from couchbase.exceptions import (
 )
 
 from cb_mcp.tools.operational.kv import (
+    delete_document_by_id,
+    document_exists_by_id,
+    get_and_touch_document_by_id,
     get_document_by_id,
+    insert_document_by_id,
     lookup_subdocument,
     mutate_subdocument,
+    replace_document_by_id,
+    touch_document_by_id,
+    upsert_document_by_id,
 )
 from cb_mcp.utils.constants import MAX_ERROR_MESSAGE_LENGTH
 from cb_mcp.utils.operational.kv_utils import kv_error, kv_error_message
@@ -159,3 +167,58 @@ def test_mutate_subdocument_error_with_a_long_path_stays_within_the_cap() -> Non
         "PathNotFoundException: path not found (spec 0: aaa"
     )
     assert result["error"].endswith("... [truncated]")
+
+
+_BUCKET_ERROR = "BucketNotFoundException: Failed to open bucket"
+
+
+@pytest.mark.parametrize(
+    ("tool", "extra"),
+    [
+        pytest.param(upsert_document_by_id, {"document_content": {}}, id="upsert"),
+        pytest.param(insert_document_by_id, {"document_content": {}}, id="insert"),
+        pytest.param(replace_document_by_id, {"document_content": {}}, id="replace"),
+        pytest.param(delete_document_by_id, {}, id="delete"),
+        pytest.param(document_exists_by_id, {}, id="exists"),
+        pytest.param(touch_document_by_id, {"expiry_seconds": 60}, id="touch"),
+        pytest.param(
+            get_and_touch_document_by_id, {"expiry_seconds": 60}, id="get_and_touch"
+        ),
+        pytest.param(lookup_subdocument, {"get_paths": ["a"]}, id="lookup_subdocument"),
+        pytest.param(
+            mutate_subdocument,
+            {"upsert_specs": [{"path": "a", "value": 1}]},
+            id="mutate_subdocument",
+        ),
+    ],
+)
+def test_missing_bucket_error_is_short(tool, extra) -> None:
+    """Opening the bucket fails before any document call. That error is
+    shortened too, not passed through as the raw SDK text with its build
+    path (DA-2573, retest on 1.1.1rc4)."""
+    ctx, cluster = _ctx(MagicMock())
+    cluster.bucket.side_effect = BucketNotFoundException(
+        message="Failed to open bucket"
+    )
+    with patch(
+        "cb_mcp.tools.operational.kv.get_cluster_connection", return_value=cluster
+    ):
+        result = tool(ctx, "no_such_bucket", "s", "c", "d", **extra)
+    assert result["error"] == _BUCKET_ERROR
+
+
+def test_get_document_by_id_missing_bucket_raises_short_message() -> None:
+    ctx, cluster = _ctx(MagicMock())
+    cluster.bucket.side_effect = BucketNotFoundException(
+        message="Failed to open bucket"
+    )
+    with (
+        patch(
+            "cb_mcp.tools.operational.kv.get_cluster_connection",
+            return_value=cluster,
+        ),
+        pytest.raises(RuntimeError) as raised,
+    ):
+        get_document_by_id(ctx, "no_such_bucket", "s", "c", "d")
+    assert str(raised.value) == _BUCKET_ERROR
+    assert isinstance(raised.value.__cause__, BucketNotFoundException)
