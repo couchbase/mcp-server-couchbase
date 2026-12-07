@@ -7,12 +7,12 @@
     "source": "github"
   },
   "websiteUrl": "https://docs.couchbase.com/mcp-server/current/reference/common-overview.html",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "couchbase-mcp-server",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "transport": {
         "type": "stdio"
       },
@@ -802,7 +802,7 @@
     {
       "registryType": "pypi",
       "identifier": "couchbase-mcp-server",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "transport": {
         "type": "stdio"
       },
@@ -1487,7 +1487,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "docker.io/couchbase/mcp-server:1.1.0",
+      "identifier": "docker.io/couchbase/mcp-server:1.1.1",
       "transport": {
         "type": "stdio"
       },
@@ -1876,7 +1876,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "docker.io/couchbase/mcp-server:1.1.0",
+      "identifier": "docker.io/couchbase/mcp-server:1.1.1",
       "transport": {
         "type": "stdio"
       },
