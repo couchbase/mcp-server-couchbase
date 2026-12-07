@@ -40,7 +40,7 @@ from ...utils.operational.kv_utils import (
     kv_error_message,
     sdk_kv_options,
 )
-from ...utils.responses import tool_error, tool_success
+from ...utils.responses import error_message, tool_error, tool_success
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.tools.kv")
 
@@ -1038,7 +1038,9 @@ def mutate_subdocument(
         failure = kv_error(e)
         return {
             "success": False,
-            "error": f"{failure['error']}{detail}",
+            # The spec path is caller-supplied and can be long: cap the combined
+            # message, since the registration wrapper cannot shorten a dict.
+            "error": error_message(f"{failure['error']}{detail}"),
             **({"code": failure["code"]} if "code" in failure else {}),
         }
 
