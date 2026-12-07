@@ -222,3 +222,18 @@ class ServerSpec:
     #: filtered as writes; the extra read requirement only stops a write-only
     #: token from retrieving data through a tool it could not read with.
     dual_scope_tool_names: frozenset[str] = frozenset()
+
+    #: Per-tool error formatters, by tool name, each called as
+    #: ``formatter(exception) -> str``. A tool listed here has the message of
+    #: any exception it raises rewritten by its formatter before FastMCP sees
+    #: it; every other tool keeps the shared ``error_message`` behaviour.
+    #:
+    #: Per tool rather than one rule for every tool, because what is safe to
+    #: drop depends on the tool: a KV error's ``str()`` is only addresses and
+    #: the SDK build path, while a search or management error carries the
+    #: server's reason and must keep it (DA-2573). Lives on the spec because
+    #: the formatter may need the server's SDK, which the shared error
+    #: handling must not import.
+    error_formatters: Mapping[str, Callable[[Exception], str]] = field(
+        default_factory=dict
+    )

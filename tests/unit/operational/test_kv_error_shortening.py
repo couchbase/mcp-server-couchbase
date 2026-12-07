@@ -14,17 +14,12 @@ from couchbase.exceptions import (
     SubdocumentErrorContext,
 )
 
+from cb_mcp.servers.operational.spec import SPEC
+from cb_mcp.tool_registration import prepare_tools_for_registration
 from cb_mcp.tools.operational.kv import (
-    delete_document_by_id,
-    document_exists_by_id,
-    get_and_touch_document_by_id,
     get_document_by_id,
-    insert_document_by_id,
     lookup_subdocument,
     mutate_subdocument,
-    replace_document_by_id,
-    touch_document_by_id,
-    upsert_document_by_id,
 )
 from cb_mcp.utils.constants import MAX_ERROR_MESSAGE_LENGTH
 from cb_mcp.utils.operational.kv_utils import kv_error, kv_error_message
@@ -171,33 +166,47 @@ def test_mutate_subdocument_error_with_a_long_path_stays_within_the_cap() -> Non
 
 _BUCKET_ERROR = "BucketNotFoundException: Failed to open bucket"
 
+_KV_TOOLS = {
+    "get_document_by_id": {},
+    "upsert_document_by_id": {"document_content": {}},
+    "insert_document_by_id": {"document_content": {}},
+    "replace_document_by_id": {"document_content": {}},
+    "delete_document_by_id": {},
+    "document_exists_by_id": {},
+    "touch_document_by_id": {"expiry_seconds": 60},
+    "get_and_touch_document_by_id": {"expiry_seconds": 60},
+    "lookup_subdocument": {"get_paths": ["a"]},
+    "mutate_subdocument": {"upsert_specs": [{"path": "a", "value": 1}]},
+}
 
-@pytest.mark.parametrize(
-    ("tool", "extra"),
-    [
-        pytest.param(get_document_by_id, {}, id="get"),
-        pytest.param(upsert_document_by_id, {"document_content": {}}, id="upsert"),
-        pytest.param(insert_document_by_id, {"document_content": {}}, id="insert"),
-        pytest.param(replace_document_by_id, {"document_content": {}}, id="replace"),
-        pytest.param(delete_document_by_id, {}, id="delete"),
-        pytest.param(document_exists_by_id, {}, id="exists"),
-        pytest.param(touch_document_by_id, {"expiry_seconds": 60}, id="touch"),
-        pytest.param(
-            get_and_touch_document_by_id, {"expiry_seconds": 60}, id="get_and_touch"
-        ),
-        pytest.param(lookup_subdocument, {"get_paths": ["a"]}, id="lookup_subdocument"),
-        pytest.param(
-            mutate_subdocument,
-            {"upsert_specs": [{"path": "a", "value": 1}]},
-            id="mutate_subdocument",
-        ),
-    ],
-)
-def test_missing_bucket_raises_short_message(tool, extra) -> None:
-    """Opening the bucket fails before any document call. The tool still
-    raises, so the client gets an error result rather than ``success: false``
-    (the integration suite requires that), but with the short message instead
-    of the raw SDK text and its build path (DA-2573, retest on 1.1.1rc4)."""
+
+def _registered_tools() -> dict:
+    """The operational tools as registration wraps them, by name."""
+    tools, _, _ = prepare_tools_for_registration(
+        SPEC,
+        read_only_mode=False,
+        disabled_tools=None,
+        confirmation_required_tools=None,
+    )
+    return {tool.__name__: tool for tool in tools}
+
+
+def test_error_formatters_cover_exactly_the_kv_tools() -> None:
+    """Only the KV tools get the KV formatter; every other tool keeps the
+    shared error_message, so search, index and management errors keep the
+    server's reason."""
+    assert set(SPEC.error_formatters) == set(_KV_TOOLS)
+    assert set(SPEC.error_formatters.values()) == {kv_error_message}
+
+
+@pytest.mark.parametrize(("name", "extra"), list(_KV_TOOLS.items()))
+def test_missing_bucket_raises_short_message(name, extra) -> None:
+    """Opening the bucket fails before any document call, outside the tool's
+    own try. The registered tool still raises, so the client gets an error
+    result rather than ``success: false``, but the wrapper rewrites the text to
+    the short form instead of the raw SDK text and its build path (DA-2573,
+    retest on 1.1.1rc4)."""
+    tool = _registered_tools()[name]
     ctx, cluster = _ctx(MagicMock())
     cluster.bucket.side_effect = BucketNotFoundException(
         message="Failed to open bucket"
@@ -212,3 +221,21 @@ def test_missing_bucket_raises_short_message(tool, extra) -> None:
         tool(ctx, "no_such_bucket", "s", "c", "d", **extra)
     assert str(raised.value) == _BUCKET_ERROR
     assert isinstance(raised.value.__cause__, BucketNotFoundException)
+
+
+def test_non_kv_tool_error_text_is_unchanged() -> None:
+    """The same SDK error from a tool without a formatter keeps the shared
+    behaviour exactly: its str(), not the KV short form."""
+    tool = _registered_tools()["get_scopes_in_bucket"]
+    error = BucketNotFoundException(message="Failed to open bucket")
+    cluster = MagicMock()
+    cluster.bucket.side_effect = error
+    with (
+        patch(
+            "cb_mcp.tools.operational.server.get_cluster_connection",
+            return_value=cluster,
+        ),
+        pytest.raises(Exception) as raised,
+    ):
+        tool(MagicMock(), "no_such_bucket")
+    assert str(raised.value) == error_message(error) == str(error)

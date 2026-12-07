@@ -14,6 +14,7 @@ from mcp.types import ToolAnnotations
 
 from ...core.spec import Deployment, ToolSet
 from ...utils.constants import SCOPE_READ, SCOPE_WRITE
+from ...utils.operational.kv_utils import kv_error_message
 
 # Shared with every other server, and registered by them too — the same
 # function object, not a per-server reimplementation. See cb_mcp/tools/status.py.
@@ -344,6 +345,29 @@ TOOL_SCOPE_HINTS: dict[str, str] = {
 # audited and read-only-filtered as writes, but a token must hold the read
 # scope too, so a write-only token cannot use one to read a document.
 DUAL_SCOPE_TOOLS: frozenset[str] = frozenset({"get_and_touch_document_by_id"})
+
+# KV and sub-document tools report SDK errors as "ExceptionName: message".
+# Their str() is only the node and client addresses and the SDK build path,
+# which must not reach the client (DA-2573). Applied by the shared error
+# wrapper, so it also covers errors a tool raises outside its own try, such as
+# a bucket that cannot be opened. Every other tool keeps the shared
+# error_message, which keeps the server's reason for search, index and
+# management errors.
+TOOL_ERROR_FORMATTERS: dict[str, Callable[[Exception], str]] = {
+    tool.__name__: kv_error_message
+    for tool in (
+        get_document_by_id,
+        document_exists_by_id,
+        touch_document_by_id,
+        get_and_touch_document_by_id,
+        lookup_subdocument,
+        mutate_subdocument,
+        upsert_document_by_id,
+        insert_document_by_id,
+        replace_document_by_id,
+        delete_document_by_id,
+    )
+}
 
 
 def get_tools(read_only_mode: bool = True) -> list[Callable]:
