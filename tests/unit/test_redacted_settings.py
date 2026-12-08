@@ -78,6 +78,7 @@ def test_secret_paths_redacted_to_presence_booleans():
         "oauth_mcp_base_url": None,
         "oauth_scope_read_label": None,
         "oauth_scope_write_label": None,
+        "disable_x509_strict": None,
         # cluster-JWT coordinates: safe keys, absent in input → None
         "cluster_jwt_enabled": None,
         "cluster_jwt_token_url": None,

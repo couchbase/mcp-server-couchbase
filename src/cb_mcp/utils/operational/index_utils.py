@@ -17,8 +17,8 @@ from couchbase.options import PingOptions
 
 from ...servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
 from .connection_string import (
-    determine_ssl_verification,
     extract_hosts_from_connection_string,
+    rest_client_tls,
 )
 from .constants import (
     ENDPOINT_PING_TIMEOUT_SECONDS,
@@ -297,6 +297,9 @@ def fetch_indexes_from_rest_api(
     index_name: str | None = None,
     ca_cert_path: str | None = None,
     timeout: int = 30,
+    client_cert_path: str | None = None,
+    client_key_path: str | None = None,
+    disable_x509_strict: bool = False,
 ) -> list[dict[str, Any]]:
     """Fetch indexes from Couchbase Index Service REST API.
 
@@ -314,6 +317,11 @@ def fetch_indexes_from_rest_api(
         ca_cert_path: Optional path to CA certificate for SSL verification.
                      If not provided and using Capella, will use Capella root CA.
         timeout: Request timeout in seconds (default: 30)
+        client_cert_path: Optional client certificate (mTLS); with
+                     client_key_path it is used instead of username/password.
+        client_key_path: Optional private key for the client certificate.
+        disable_x509_strict: Turn off strict X.509 validation of the server
+                     certificate (see ``rest_client_tls``).
 
     Returns:
         List of index status dictionaries containing name, definition, and other metadata
@@ -336,7 +344,15 @@ def fetch_indexes_from_rest_api(
 
     # Build query parameters and determine SSL verification
     params = _build_query_params(bucket_name, scope_name, collection_name, index_name)
-    verify_ssl = determine_ssl_verification(connection_string, ca_cert_path)
+    verify_ssl = rest_client_tls(
+        {
+            "connection_string": connection_string,
+            "ca_cert_path": ca_cert_path,
+            "disable_x509_strict": disable_x509_strict,
+            "client_cert_path": client_cert_path,
+            "client_key_path": client_key_path,
+        }
+    )
 
     # Try each host one by one until we get a successful response
     last_error = None
@@ -631,6 +647,9 @@ def discover_index_nodes(
     auth_kwargs: Mapping[str, Any],
     ca_cert_path: str | None = None,
     timeout: int = 30,
+    client_cert_path: str | None = None,
+    client_key_path: str | None = None,
+    disable_x509_strict: bool = False,
 ) -> list[dict[str, Any]]:
     """List the cluster's index-service nodes via ``/pools/default/nodeServices``.
 
@@ -653,7 +672,15 @@ def discover_index_nodes(
     is_tls = connection_string.lower().startswith("couchbases://")
     scheme = "https" if is_tls else "http"
     index_key = "indexHttps" if is_tls else "indexHttp"
-    verify_ssl = determine_ssl_verification(connection_string, ca_cert_path)
+    verify_ssl = rest_client_tls(
+        {
+            "connection_string": connection_string,
+            "ca_cert_path": ca_cert_path,
+            "disable_x509_strict": disable_x509_strict,
+            "client_cert_path": client_cert_path,
+            "client_key_path": client_key_path,
+        }
+    )
 
     last_error: Exception | None = None
     with httpx.Client(verify=verify_ssl, timeout=timeout) as client:
@@ -692,6 +719,9 @@ def fetch_index_stats_from_rest_api(
     skip_empty: bool = False,
     ca_cert_path: str | None = None,
     timeout: int = 30,
+    client_cert_path: str | None = None,
+    client_key_path: str | None = None,
+    disable_x509_strict: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], list[str], list[dict[str, str]]]:
     """Fetch per-index statistics from every index node in the cluster.
 
@@ -714,7 +744,14 @@ def fetch_index_stats_from_rest_api(
             if every node reported the keyspace or index as absent.
     """
     nodes = discover_index_nodes(
-        cluster, connection_string, auth_kwargs, ca_cert_path, timeout
+        cluster,
+        connection_string,
+        auth_kwargs,
+        ca_cert_path,
+        timeout,
+        client_cert_path=client_cert_path,
+        client_key_path=client_key_path,
+        disable_x509_strict=disable_x509_strict,
     )
     if not nodes:
         raise RuntimeError(
@@ -725,7 +762,15 @@ def fetch_index_stats_from_rest_api(
     path = build_stats_path(bucket_name, scope_name, collection_name, index_name)
     # Booleans must be rendered lowercase for the Go-based index service.
     params = {"skipEmpty": "true"} if skip_empty else {}
-    verify_ssl = determine_ssl_verification(connection_string, ca_cert_path)
+    verify_ssl = rest_client_tls(
+        {
+            "connection_string": connection_string,
+            "ca_cert_path": ca_cert_path,
+            "disable_x509_strict": disable_x509_strict,
+            "client_cert_path": client_cert_path,
+            "client_key_path": client_key_path,
+        }
+    )
 
     per_node: dict[str, dict[str, Any]] = {}
     not_hosted: list[str] = []

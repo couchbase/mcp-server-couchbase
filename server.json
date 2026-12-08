@@ -7,12 +7,12 @@
     "source": "github"
   },
   "websiteUrl": "https://docs.couchbase.com/mcp-server/current/reference/common-overview.html",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "couchbase-mcp-server",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "transport": {
         "type": "stdio"
       },
@@ -46,6 +46,13 @@
           "isSecret": false
         },
         {
+          "name": "CB_TLS_DISABLE_X509_STRICT",
+          "description": "Turn off only the strict X.509 (RFC 5280) check of the server certificate for the REST-based tools; the chain and host name are still verified. Strict checking is on by default. WARNING: setting this to true is NOT advisable and is entirely at your own risk, as it weakens TLS protection against forged certificates and man-in-the-middle attacks. If your private CA is rejected (for example, Basic Constraints not marked critical), reissue the CA instead. The SDK connection is not affected.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
           "name": "CB_CLIENT_CERT_PATH",
           "description": "Couchbase client certificate path. Required for mTLS authentication.",
           "isRequired": false,
@@ -54,7 +61,7 @@
         },
         {
           "name": "CB_CLIENT_KEY_PATH",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -110,7 +117,7 @@
         },
         {
           "name": "CB_MCP_ALLOWED_HOSTS",
-          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the bound address are always allowed, but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -433,7 +440,7 @@
         {
           "type": "named",
           "name": "--client-key-path",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -795,7 +802,7 @@
     {
       "registryType": "pypi",
       "identifier": "couchbase-mcp-server",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "transport": {
         "type": "stdio"
       },
@@ -901,7 +908,7 @@
         },
         {
           "name": "CB_MCP_ALLOWED_HOSTS",
-          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the bound address are always allowed, but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -1480,7 +1487,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "docker.io/couchbase/mcp-server:1.1.0",
+      "identifier": "docker.io/couchbase/mcp-server:1.1.1",
       "transport": {
         "type": "stdio"
       },
@@ -1523,6 +1530,13 @@
           "isSecret": false
         },
         {
+          "name": "CB_TLS_DISABLE_X509_STRICT",
+          "description": "Turn off only the strict X.509 (RFC 5280) check of the server certificate for the REST-based tools; the chain and host name are still verified. Strict checking is on by default. WARNING: setting this to true is NOT advisable and is entirely at your own risk, as it weakens TLS protection against forged certificates and man-in-the-middle attacks. If your private CA is rejected (for example, Basic Constraints not marked critical), reissue the CA instead. The SDK connection is not affected.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
           "name": "CB_CLIENT_CERT_PATH",
           "description": "Couchbase client certificate path. Required for mTLS authentication.",
           "isRequired": false,
@@ -1531,7 +1545,7 @@
         },
         {
           "name": "CB_CLIENT_KEY_PATH",
-          "description": "Couchbase client key path. Required for mTLS authentication.",
+          "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -1587,7 +1601,7 @@
         },
         {
           "name": "CB_MCP_ALLOWED_HOSTS",
-          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the bound address are always allowed, but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
@@ -1862,7 +1876,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "docker.io/couchbase/mcp-server:1.1.0",
+      "identifier": "docker.io/couchbase/mcp-server:1.1.1",
       "transport": {
         "type": "stdio"
       },
@@ -1977,7 +1991,7 @@
         },
         {
           "name": "CB_MCP_ALLOWED_HOSTS",
-          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the bound address are always allowed, but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
           "isRequired": false,
           "format": "string",
           "isSecret": false

@@ -150,6 +150,43 @@ class TestIndexUtilsFunctions:
         with pytest.raises(ValueError, match="password"):
             validate_connection_settings(settings)
 
+    def test_validate_connection_settings_client_cert_without_password(self) -> None:
+        """A client certificate and key replace username/password."""
+        validate_connection_settings(
+            {
+                "connection_string": "couchbases://localhost",
+                "client_cert_path": "/path/to/client.pem",
+                "client_key_path": "/path/to/client.key",
+            }
+        )
+
+    def test_validate_connection_settings_half_cert_pair(self) -> None:
+        """A certificate without its key (or vice versa) is rejected."""
+        for half in (
+            {"client_cert_path": "/path/to/client.pem"},
+            {"client_key_path": "/path/to/client.key"},
+        ):
+            with pytest.raises(ValueError, match="provided together"):
+                validate_connection_settings(
+                    {
+                        "connection_string": "couchbases://localhost",
+                        "username": "admin",
+                        "password": "password",
+                        **half,
+                    }
+                )
+
+    def test_validate_connection_settings_client_cert_needs_tls(self) -> None:
+        """mTLS is negotiated in the TLS handshake, so couchbase:// cannot use it."""
+        with pytest.raises(ValueError, match="couchbases://"):
+            validate_connection_settings(
+                {
+                    "connection_string": "couchbase://localhost",
+                    "client_cert_path": "/path/to/client.pem",
+                    "client_key_path": "/path/to/client.key",
+                }
+            )
+
     def test_clean_index_definition_with_quotes(self) -> None:
         """Clean index definition with surrounding quotes."""
         definition = '"CREATE INDEX idx ON bucket(field)"'
@@ -986,6 +1023,30 @@ class TestConnectionModule:
             self._assert_waits_on_key_value_only(mock_cluster)
             assert result == mock_cluster
 
+    def test_connect_to_couchbase_cluster_encrypted_client_key(self, tmp_path) -> None:
+        """An encrypted key fails with a readable error before the SDK is touched."""
+        key_file = tmp_path / "client.key"
+        key_file.write_text("-----BEGIN ENCRYPTED PRIVATE KEY-----\nabc\n")
+        with (
+            patch(
+                "cb_mcp.utils.operational.connection.CertificateAuthenticator"
+            ) as mock_cert_auth,
+            patch("cb_mcp.utils.operational.connection.Cluster") as mock_cluster_class,
+            patch(
+                "cb_mcp.utils.operational.connection.os.path.exists", return_value=True
+            ),
+            pytest.raises(ValueError, match="Client key is encrypted"),
+        ):
+            connect_to_couchbase_cluster(
+                connection_string="couchbases://localhost",
+                username="admin",
+                password="password",
+                client_cert_path="/path/to/client.pem",
+                client_key_path=str(key_file),
+            )
+        mock_cert_auth.assert_not_called()
+        mock_cluster_class.assert_not_called()
+
     def test_connect_to_couchbase_cluster_missing_cert_file(self) -> None:
         """Verify FileNotFoundError raised when cert files don't exist."""
         with (
@@ -1697,6 +1758,34 @@ class TestFetchIndexesFromRestApi:
             )
 
         assert mock_client.get.call_args[1]["auth"] == ("admin", "secret")
+
+    def test_client_cert_sends_no_basic_auth(self) -> None:
+        """With a client certificate, requests carry no basic-auth pair: the
+        certificate is in the TLS context, and the caller's auth kwargs (from
+        ``rest_auth``) are empty."""
+        client_patch, mock_client = self._patch_client(
+            [self._ok_response({"status": []})]
+        )
+        tls_context = MagicMock()
+
+        with (
+            client_patch as client_cls,
+            patch(
+                "cb_mcp.utils.operational.index_utils.rest_client_tls",
+                return_value=tls_context,
+            ) as tls,
+        ):
+            fetch_indexes_from_rest_api(
+                "couchbases://host1",
+                {},
+                client_cert_path="/path/to/client.pem",
+                client_key_path="/path/to/client.key",
+            )
+
+        assert tls.call_args.args[0]["client_cert_path"] == "/path/to/client.pem"
+        assert client_cls.call_args.kwargs["verify"] is tls_context
+        assert "auth" not in mock_client.get.call_args[1]
+        assert "headers" not in mock_client.get.call_args[1]
 
     def test_multi_host_failover(self) -> None:
         """If the first host fails, the second one should be tried."""

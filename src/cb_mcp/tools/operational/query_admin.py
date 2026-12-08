@@ -17,8 +17,8 @@ from fastmcp import Context
 from ...servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
 from ...utils.config import get_settings
 from ...utils.operational.connection_string import (
-    determine_ssl_verification,
     is_capella_connection,
+    rest_client_auth,
     validate_connection_settings,
 )
 from ...utils.operational.context import get_cluster_connection
@@ -65,9 +65,7 @@ def get_cluster_query_vitals(ctx: Context, timeout: int = 30) -> dict[str, Any]:
         protocol = (
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
-        verify_ssl = determine_ssl_verification(
-            connection_string, settings.get("ca_cert_path")
-        )
+        verify_ssl, _ = rest_client_auth(settings)
         endpoints = resolve_query_endpoints(
             get_cluster_connection(ctx), connection_string
         )
@@ -138,8 +136,9 @@ def get_active_queries(ctx: Context, timeout: int = 30) -> dict[str, Any]:
 
     /admin/active_requests answers per node — a request only shows up when
     the node running it is asked — so every query-service node is queried and
-    the lists are merged into one. Each entry already carries its own "node"
-    field, so there is no need to tag entries by which endpoint answered.
+    the lists are merged into one. Each entry is tagged with a "node" field
+    ("host:port" of the query node running it) when the server did not already
+    supply one — Couchbase Server 8.5 does not.
 
     Returns {"status": "success", "active_requests": [...merged...],
     "unreachable_nodes": [{"node", "error"}]} (the last key omitted when every
@@ -156,9 +155,7 @@ def get_active_queries(ctx: Context, timeout: int = 30) -> dict[str, Any]:
         protocol = (
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
-        verify_ssl = determine_ssl_verification(
-            connection_string, settings.get("ca_cert_path")
-        )
+        verify_ssl, _ = rest_client_auth(settings)
         endpoints = resolve_query_endpoints(
             get_cluster_connection(ctx), connection_string
         )
@@ -185,6 +182,8 @@ def get_active_queries(ctx: Context, timeout: int = 30) -> dict[str, Any]:
                             f"/admin/active_requests on {endpoint} returned "
                             f"{type(items).__name__}, expected a list"
                         )
+                    for item in items:
+                        item.setdefault("node", endpoint)
                     active_requests.extend(items)
                     any_success = True
                 except Exception as e:
@@ -259,9 +258,7 @@ def delete_active_query(
         protocol = (
             "https" if connection_string.lower().startswith("couchbases://") else "http"
         )
-        verify_ssl = determine_ssl_verification(
-            connection_string, settings.get("ca_cert_path")
-        )
+        verify_ssl, _ = rest_client_auth(settings)
         endpoints = resolve_query_endpoints(
             get_cluster_connection(ctx), connection_string
         )

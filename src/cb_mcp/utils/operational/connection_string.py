@@ -2,15 +2,58 @@
 
 import logging
 import os
+import ssl
 from collections.abc import Mapping
 from importlib.resources import files
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
+
 from ...core.spec import Deployment
 from ..constants import LOGGER_NAMESPACE
 
 logger = logging.getLogger(f"{LOGGER_NAMESPACE}.utils.connection_string")
+
+
+ENCRYPTED_CLIENT_KEY_MESSAGE = (
+    "Client key is encrypted; the operational server does not support encrypted "
+    "private keys. Use an unencrypted client key."
+)
+
+
+def client_key_is_encrypted(key_path: str) -> bool:
+    """Whether the PEM file at *key_path* holds a passphrase-protected private key.
+
+    Looks for the PKCS#8 ``ENCRYPTED PRIVATE KEY`` header or the legacy
+    ``Proc-Type: 4,ENCRYPTED`` line. An unreadable file reports ``False`` so the
+    caller's own error for it (missing, bad permissions) is what the user sees.
+    """
+    try:
+        with open(key_path, errors="ignore") as f:
+            head = f.read(65536)
+    except OSError:
+        return False
+    return "BEGIN ENCRYPTED PRIVATE KEY" in head or "Proc-Type: 4,ENCRYPTED" in head
+
+
+def _reject_key_passphrase() -> str:
+    """``load_cert_chain`` password callback: there is no passphrase to give.
+
+    Without a callback, Python's ``ssl`` leaves an encrypted key to OpenSSL's
+    default handler, which waits on the terminal for a passphrase; under stdio
+    nobody can answer and the REST call hangs.
+    """
+    raise ValueError(ENCRYPTED_CLIENT_KEY_MESSAGE)
+
+
+def uses_client_cert(settings: Mapping[str, Any]) -> bool:
+    """Whether *settings* select client-certificate (mTLS) authentication.
+
+    Mirrors ``connect_to_couchbase_cluster``: the certificate wins over a
+    username/password when both are configured.
+    """
+    return bool(settings.get("client_cert_path") and settings.get("client_key_path"))
 
 
 def validate_connection_settings(settings: Mapping[str, Any]) -> None:
@@ -19,14 +62,37 @@ def validate_connection_settings(settings: Mapping[str, Any]) -> None:
     In cluster-JWT mode the REST call authenticates with a bearer token from
     ``rest_auth``, so only the connection string is required; demanding a
     username and password there would fail every REST-backed tool before it
-    reached the cluster. Static-credential mode still requires both.
+    reached the cluster. Otherwise either a client certificate and key (mTLS)
+    or a username and password must be configured, as for the SDK connection.
     """
-    required = ["connection_string"]
-    if not settings.get("cluster_jwt_enabled"):
-        required += ["username", "password"]
-    missing = [key for key in required if not settings.get(key)]
+    if not settings.get("connection_string"):
+        raise ValueError("Missing required connection settings: connection_string")
+
+    if settings.get("cluster_jwt_enabled"):
+        return
+
+    if bool(settings.get("client_cert_path")) != bool(settings.get("client_key_path")):
+        raise ValueError(
+            "Both client_cert_path and client_key_path must be provided together "
+            "for certificate authentication; only one was set."
+        )
+
+    if uses_client_cert(settings):
+        # The certificate is presented in the TLS handshake, so there is nothing
+        # to authenticate with over a cleartext connection.
+        if not str(settings["connection_string"]).lower().startswith("couchbases://"):
+            raise ValueError(
+                "Client certificate (mTLS) authentication requires a couchbases:// "
+                "connection string."
+            )
+        return
+
+    missing = [key for key in ("username", "password") if not settings.get(key)]
     if missing:
-        raise ValueError(f"Missing required connection settings: {', '.join(missing)}")
+        raise ValueError(
+            f"Missing required connection settings: {', '.join(missing)} "
+            "(or set client_cert_path and client_key_path for certificate authentication)"
+        )
 
 
 def extract_hosts_from_connection_string(connection_string: str) -> list[str]:
@@ -177,3 +243,73 @@ def determine_ssl_verification(
     # Priority 3: Non-TLS connections (HTTP), disable SSL verification
     logger.info("Non-TLS connection, SSL verification disabled")
     return False
+
+
+def rest_client_auth(
+    settings: Mapping[str, Any],
+) -> tuple[bool | str | ssl.SSLContext, tuple[str, str] | None]:
+    """The ``verify`` and ``auth`` values for an ``httpx.Client`` calling Couchbase REST.
+
+    Authenticates the same way the SDK connection does. With a client
+    certificate and key configured, the certificate is loaded into the TLS
+    context (so it is presented in the handshake) and no basic-auth pair is
+    returned; the cluster maps the certificate to a user. In cluster-JWT mode
+    no basic-auth pair is returned either: the call carries a bearer token from
+    ``cb_mcp.utils.operational.rest_auth``. Otherwise the username/password
+    pair is returned.
+
+    See :func:`rest_client_tls` for ``verify``.
+
+    Raises ``ValueError`` on settings ``validate_connection_settings`` rejects.
+    """
+    validate_connection_settings(settings)
+    auth = (
+        None
+        if uses_client_cert(settings) or settings.get("cluster_jwt_enabled")
+        else (settings["username"], settings["password"])
+    )
+    return rest_client_tls(settings), auth
+
+
+def rest_client_tls(settings: Mapping[str, Any]) -> bool | str | ssl.SSLContext:
+    """The ``verify`` value for an ``httpx.Client`` calling Couchbase REST.
+
+    For TLS this is a ready-made ``SSLContext`` trusting the CA that
+    ``determine_ssl_verification`` picks, with strict X.509 validation on
+    unless the operator set ``disable_x509_strict``, and holding the client
+    certificate when one is configured.
+    Python 3.13 turned ``VERIFY_X509_STRICT`` on in
+    ``ssl.create_default_context``; it rejects a private CA whose Basic
+    Constraints extension is not marked critical, which the SDK connection
+    itself accepts. Without TLS, ``verify`` is ``False``.
+
+    Does not decide how the call authenticates: see :func:`rest_client_auth`
+    and ``cb_mcp.utils.operational.rest_auth``.
+    """
+    verify = determine_ssl_verification(
+        settings["connection_string"], settings.get("ca_cert_path")
+    )
+    if verify is False:
+        return verify
+
+    # httpx's own ``cert=`` argument and ``verify=<path>`` are deprecated; the
+    # supported way to tune verification or present a client certificate is a
+    # ready-made SSLContext.
+    if isinstance(verify, str):
+        context = ssl.create_default_context(cafile=verify)
+    else:
+        context = httpx.create_ssl_context(verify=verify)
+    if settings.get("disable_x509_strict", False):
+        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    else:
+        context.verify_flags |= ssl.VERIFY_X509_STRICT
+
+    if uses_client_cert(settings):
+        cert_path, key_path = settings["client_cert_path"], settings["client_key_path"]
+        if not os.path.exists(cert_path) or not os.path.exists(key_path):
+            raise ValueError(
+                f"Client certificate files not found at {os.path.basename(cert_path)} "
+                f"or {os.path.basename(key_path)}."
+            )
+        context.load_cert_chain(cert_path, key_path, password=_reject_key_passphrase)
+    return context

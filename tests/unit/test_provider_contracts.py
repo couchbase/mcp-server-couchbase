@@ -154,3 +154,19 @@ def test_insights_provider_registry_is_per_instance():
     first = OperationalInsightsClusterProvider(settings=_NO_SETTINGS)
     second = OperationalInsightsClusterProvider(settings=_NO_SETTINGS)
     assert first.handle_registry is not second.handle_registry
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({}, False),
+        ({"disable_x509_strict": False}, False),
+        ({"disable_x509_strict": True}, True),
+    ],
+)
+def test_operational_configuration_reports_disable_x509_strict(settings, expected):
+    """``get_server_configuration_status`` shows whether strict X.509 checking
+    was turned off, and agrees with the startup environment log record, which
+    lists ``disable_x509_strict`` as safe to expose (DA-2577)."""
+    config = OperationalClusterProvider(settings=settings).get_configuration(None)  # type: ignore[arg-type]
+    assert config["disable_x509_strict"] is expected

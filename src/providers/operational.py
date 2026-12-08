@@ -93,6 +93,11 @@ class OperationalClusterProvider:
             "ca_cert_path_configured": bool(s.get("ca_cert_path")),
             "client_cert_path_configured": bool(s.get("client_cert_path")),
             "client_key_path_configured": bool(s.get("client_key_path")),
+            # Not a secret, and an operator who turned this security check off
+            # must be able to confirm it here. Kept in step with the
+            # operational spec's safe_settings_keys, which feeds the startup
+            # environment log record.
+            "disable_x509_strict": bool(s.get("disable_x509_strict", False)),
         }
 
     def is_connected(

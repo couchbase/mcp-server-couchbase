@@ -1,6 +1,6 @@
 [project]
 name = "couchbase-mcp-server"
-version = "1.1.0"
+version = "1.1.1"
 description = "Couchbase MCP Server - Enable AI agents to connect to and interact with Couchbase clusters."
 readme = "README.md"
 requires-python = ">=3.11,<3.15"
@@ -50,11 +50,15 @@ couchbase-mcp-server = "mcp_server:main"
 # Development dependencies
 [project.optional-dependencies]
 dev = [
-    "ruff==0.16.0",
-    "pre-commit==4.6.1",
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "ruff==0.17.6",
+    "pre-commit==4.7.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
     "pytest-cov>=7.0.0",
+    # Imported directly by tests/unit/operational/test_connection_string.py to
+    # build a throwaway CA and server certificate. Declared rather than relied
+    # on through authlib/pyjwt, which pull it in for unrelated reasons.
+    "cryptography>=42.0.0,<52.0.0",
 ]
 # Only needed for run_vector_query / run_vector_search with
 # CB_MCP_EMBEDDING_MODEL_PROVIDER=bedrock — openai/capella/voyage use the openai SDK (a

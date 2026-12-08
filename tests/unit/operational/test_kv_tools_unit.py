@@ -71,7 +71,10 @@ class TestUpsertDocument:
 
     def test_returns_true_on_success(self) -> None:
         """Happy path returns {"success": True} after invoking collection.upsert."""
-        ctx, cluster, _collection = _make_ctx_with_collection()
+        ctx, cluster, collection = _make_ctx_with_collection()
+        collection.upsert.return_value = SimpleNamespace(
+            cas=0
+        )  # no CAS from the server
 
         with patch(
             "cb_mcp.tools.operational.kv.get_cluster_connection",
@@ -247,7 +250,7 @@ class TestSubDocumentLookupIn:
             )
 
         assert result["exists"]["bad.path"] == {
-            "error": str(PathMismatchException("Path mismatch.")),
+            "error": "PathMismatchException: Path mismatch.",
         }
 
     def test_no_paths_returns_error(self) -> None:
@@ -498,7 +501,8 @@ class TestSubDocumentMutateIn:
         must be logged and returned, not raised, and mutate_in called exactly once
         (no partial-success retry logic)."""
         ctx, cluster, collection = _make_ctx_with_collection()
-        # _get_base: couchbase 4.6+ calls it from CouchbaseException.__repr__.
+        # couchbase >= 4.7 calls ``_get_base()`` on the context in the
+        # exception's __repr__, so the fake has to provide it.
         error_context = SimpleNamespace(
             first_error_index=1,
             first_error_path="missing.path",

@@ -8,6 +8,8 @@ follow the server's configured cluster identity.
 This module resolves that per call, from the active provider:
 
 * static credentials  ->  ``{"auth": (username, password)}``
+* client certificate  ->  ``{}`` (the certificate is presented in the TLS
+  handshake, from the context ``rest_client_tls`` builds)
 * cluster JWT         ->  ``{"headers": {"Authorization": "Bearer <token>"}}``
 
 Resolved per call rather than once at startup because a JWT is renewed during
@@ -23,6 +25,7 @@ from fastmcp import Context
 
 from ...cluster_auth import ClusterTokenError
 from ..context import get_cluster_provider
+from .connection_string import uses_client_cert
 
 #: Optional provider capability. A provider that authenticates the cluster hop
 #: with something other than a username and password implements this to say
@@ -64,5 +67,12 @@ def rest_auth(ctx: Context, settings: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def static_rest_auth(settings: Mapping[str, Any]) -> dict[str, Any]:
-    """The username/password form, for callers that already hold ``settings``."""
+    """The non-JWT form, for callers that already hold ``settings``.
+
+    A client certificate wins over a username/password, as for the SDK
+    connection; it authenticates in the TLS handshake, so no httpx argument
+    is needed.
+    """
+    if uses_client_cert(settings):
+        return {}
     return {"auth": (settings["username"], settings["password"])}

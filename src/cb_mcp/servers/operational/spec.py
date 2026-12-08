@@ -13,8 +13,10 @@ import couchbase
 
 from ...core.spec import ScopeSpec, ServerSpec
 from ...tools.operational import (
+    DUAL_SCOPE_TOOLS,
     TOOL_ANNOTATIONS,
     TOOL_DEPLOYMENT_REQUIREMENTS,
+    TOOL_ERROR_FORMATTERS,
     TOOL_SCOPE_HINTS,
     TOOL_SET,
 )
@@ -55,6 +57,8 @@ SPEC = ServerSpec(
     scopes=ScopeSpec(read=SCOPE_READ, write=SCOPE_WRITE),
     annotations=TOOL_ANNOTATIONS,
     scope_hints=TOOL_SCOPE_HINTS,
+    dual_scope_tool_names=DUAL_SCOPE_TOOLS,
+    error_formatters=TOOL_ERROR_FORMATTERS,
     # Capella does not expose the REST endpoints a few of these tools call, so
     # those tools are not registered when the connection string names a Capella
     # cluster. The resolver lives beside the connection-string helpers it uses;
@@ -73,6 +77,7 @@ SPEC = ServerSpec(
     # only by this server's tools even though every server's CLI parses the
     # flags (see core/cli/options.py's embedding_options docstring).
     safe_settings_keys=(
+        "disable_x509_strict",
         "embedding_provider",
         "embedding_model",
         "embedding_endpoint",

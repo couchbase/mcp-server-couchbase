@@ -151,14 +151,15 @@ git clone https://github.com/couchbase/mcp-server-couchbase.git
 
 ### Operational Connection and Authentication
 
-Use **either** a username and password **or** a client certificate (mTLS). If both are set, the certificate is used.
+Use **either** a username and password **or** a client certificate (mTLS). If both are set, the certificate is used. This applies to every tool, including those that call Couchbase's REST endpoints directly; mTLS needs a `couchbases://` connection string. The certificate must map to a Couchbase user with the roles the tool needs.
 
 | Environment Variable | CLI Argument | Description |
 | --- | --- | --- |
 | `CB_CONNECTION_STRING` | `--connection-string` | Connection string to the cluster. **Required** |
 | `CB_USERNAME` / `CB_PASSWORD` | `--username` / `--password` | Basic authentication |
-| `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | `--client-cert-path` / `--client-key-path` | mTLS authentication |
+| `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | `--client-cert-path` / `--client-key-path` | mTLS authentication. The key must be unencrypted; passphrase-protected keys are not supported |
 | `CB_CA_CERT_PATH` | `--ca-cert-path` | Root certificate for a self-signed/untrusted server certificate (not needed for Capella) |
+| `CB_TLS_DISABLE_X509_STRICT` | `--disable-x509-strict` | Turns off only the strict X.509 check of the server certificate for the REST-based tools. Strict checking is on by default; disabling it, **which is not advisable and is at your own risk**, is a short-term workaround (see [Strict X.509 validation](#strict-x509-validation)) |
 
 <details>
 <summary>mTLS example</summary>
@@ -180,6 +181,17 @@ Use **either** a username and password **or** a client certificate (mTLS). If bo
 ```
 
 </details>
+
+#### Strict X.509 validation
+
+Python 3.13 made strict X.509 validation (RFC 5280) the default for TLS clients. A private CA whose Basic Constraints extension is not marked critical fails that check with `Basic Constraints of CA cert not marked critical`. The Couchbase SDK connection accepts such a CA, so only the tools that call Couchbase's REST endpoints are affected.
+
+Strict validation is therefore **on by default** for those REST calls, on every Python version. **The recommended fix for a rejected CA is to reissue it with Basic Constraints marked critical**, not to turn the strict check off.
+
+> [!WARNING]
+> **Disabling strict X.509 validation is NOT advisable, and you do so entirely at your own risk.**
+>
+> Setting `CB_TLS_DISABLE_X509_STRICT=true` (or passing `--disable-x509-strict`) makes the REST-based tools accept certificate chains that fail the strict RFC 5280 checks, which weakens the protection TLS gives against forged or malformed certificates and man-in-the-middle attacks. The server certificate chain and the host name are still verified, but nothing else is promised. Couchbase does not recommend this setting and cannot vouch for the security of a deployment that uses it. Only set it as a short-term workaround, on a network you trust, while you replace the non-compliant CA.
 
 ### Operational Tools
 
@@ -218,13 +230,16 @@ Write tools (marked ✏️) are **not loaded** while [read-only mode](#read-only
 
 | Tool | Description |
 | --- | --- |
-| `get_document_by_id` | Get a document by ID |
+| `get_document_by_id` | Get a document by ID. Optionally takes `with_cas` to also return the document's revision, for a CAS-guarded write back |
 | `lookup_subdocument` | Read specific paths, existence checks or counts without fetching the whole document |
+| `document_exists_by_id` | Check whether a document exists without fetching its content; returns its CAS when it does |
 | `upsert_document_by_id` ✏️ | Upsert a document by ID |
 | `insert_document_by_id` ✏️ | Insert a new document (fails if it exists) |
 | `replace_document_by_id` ✏️ | Replace an existing document (fails if it doesn't exist) |
 | `delete_document_by_id` ✏️ | Delete a document by ID |
 | `mutate_subdocument` ✏️ | Modify paths in an existing document (upsert, insert, replace, remove, array ops, counters) |
+| `touch_document_by_id` ✏️ | Set or clear a document's expiry (TTL) without rewriting its content; returns the new CAS |
+| `get_and_touch_document_by_id` ✏️ | Get a document and set its expiry in one round trip; returns `{content, cas}` |
 
 #### Query and indexing
 
@@ -336,8 +351,9 @@ The [Operational Insights server](#operational-insights-server) accepts the same
 | `CB_USERNAME` | `--username` | Username with access to required buckets for basic authentication | **Required (or Client Certificate and Key needed for mTLS)** |
 | `CB_PASSWORD` | `--password` | Password for basic authentication | **Required (or Client Certificate and Key needed for mTLS)** |
 | `CB_CLIENT_CERT_PATH` | `--client-cert-path` | Path to the client certificate file for mTLS authentication | **Required if using mTLS (or Username and Password required)** |
-| `CB_CLIENT_KEY_PATH` | `--client-key-path` | Path to the client key file for mTLS authentication | **Required if using mTLS (or Username and Password required)** |
+| `CB_CLIENT_KEY_PATH` | `--client-key-path` | Path to the client key file for mTLS authentication. Must be unencrypted; passphrase-protected keys are not supported | **Required if using mTLS (or Username and Password required)** |
 | `CB_CA_CERT_PATH` | `--ca-cert-path` | Path to server root certificate for TLS if server is configured with a self-signed/untrusted certificate. This will not be required if you are connecting to Capella | |
+| `CB_TLS_DISABLE_X509_STRICT` | `--disable-x509-strict` | Turns off only the strict X.509 (RFC 5280) check of the server certificate for the REST-based tools; the chain and host name are still verified. **Setting it to `true` is not advisable and is at your own risk.** See [Strict X.509 validation](#strict-x509-validation) | `false` |
 | `CB_MCP_READ_ONLY_MODE` | `--read-only-mode` | Prevent all data modifications (KV, Query, scope/collection management, index management, and FTS index management). When enabled, write tools are not loaded. | `true` |
 | `CB_MCP_TRANSPORT` | `--transport` | Transport mode: `stdio`, `http` | `stdio` |
 | `CB_MCP_HOST` | `--host` | Host for the HTTP transport mode | `127.0.0.1` |
@@ -625,11 +641,11 @@ uvx couchbase-mcp-server operational --transport=http --host=0.0.0.0 \
 ```
 
 - Each entry is a bare host name or IPv4 address, as it appears in the `Host` header: no scheme, port or path. A `*` matches any text (`*.example.com`). Matching is case-insensitive and ignores the port.
-- With a list set, a request whose `Host` is not listed is rejected with `421`, **whatever address the server is bound to**. Without one, `Host` is only checked on a loopback bind (loopback names only).
-- `127.0.0.1`, `localhost`, `::1` and the address the server is bound to are always admitted, so health checks on loopback keep working.
+- With a list set, a request whose `Host` is not listed is rejected with `421`, **whatever address the server is bound to**. Without one, `Host` is not checked at all, even on a loopback bind, unless `--allowed-origins` lists origins; then, on a loopback bind only, `Host` is limited to loopback names.
+- `127.0.0.1`, `localhost` and `::1` are always admitted, so health checks on loopback keep working. So is the local address the request arrived on: on a `0.0.0.0` bind that is whichever of the machine's IPs the client connected to, so a request by IP (`http://<machine IP>:<port>`) gets through even when that IP is not listed. A rebound page always sends the attacker's domain as `Host`, so DNS-rebinding protection still holds.
 - A host list does not restrict `Origin`: with no `--allowed-origins`, every origin is admitted (and no CORS headers are added). Add `--allowed-origins` to restrict which web pages may call the server.
 - **Behind a reverse proxy or load balancer, list the public name clients use** (and any internal name the proxy or probes send, such as a Kubernetes service name), or every request fails with `421`.
-- Unset, empty, or a lone `*` adds no restriction. Ports and IPv6 literals are rejected at startup (list a hostname that resolves to the address); a malformed entry stops the server with an error naming it, and a lone `*` cannot be combined with others.
+- Unset, empty, or a lone `*` adds no restriction (and, with no `--allowed-origins` list either, no `Host` check even on a loopback bind). Ports and IPv6 literals are rejected at startup (list a hostname that resolves to the address); a malformed entry stops the server with an error naming it, and a lone `*` cannot be combined with others.
 - Ignored with the `stdio` transport. Like `--allowed-origins`, this is not authentication; use [OAuth](#oauth-21-authorization) for that.
 
 #### Multiple workers
