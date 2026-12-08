@@ -11,6 +11,7 @@
 
 import logging
 import threading
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -26,6 +27,12 @@ from cb_mcp.cluster_auth import (
     TokenExchangeSource,
 )
 from cb_mcp.servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
+from cb_mcp.utils.constants import (
+    CLUSTER_JWT_CONNECTION_IDLE_TIMEOUT_SECONDS,
+    CLUSTER_JWT_CONNECTION_SWEEP_INTERVAL_SECONDS,
+    CLUSTER_JWT_EVICTION_MIN_IDLE_SECONDS,
+    CLUSTER_JWT_MAX_CONNECTIONS,
+)
 from cb_mcp.utils.operational.connection import connect_to_couchbase_cluster_with_jwt
 
 logger = logging.getLogger(f"{OPERATIONAL_LOGGER_NAMESPACE}.providers.operational_jwt")
@@ -131,6 +138,7 @@ class JwtOperationalClusterProvider:
 class _UserCluster:
     cluster: Cluster
     applied_token: str
+    last_used: float  # wall clock (Unix seconds) of the last call that used it
 
 
 class TokenExchangeOperationalClusterProvider:
@@ -148,20 +156,43 @@ class TokenExchangeOperationalClusterProvider:
 
     There is no fallback identity. A call with no authenticated user, or whose
     exchange fails, raises.
+
+    Per-user connections are bounded, without a background thread: on an
+    incoming call (at most once per sweep interval, and always when a new user
+    arrives) connections unused for longer than the idle timeout are closed,
+    and if a new user would exceed the connection cap the least recently used
+    connection is closed. "Used" means handed to a tool; the provider is not
+    told when the tool finishes, so the cap only evicts connections unused
+    for at least ``CLUSTER_JWT_EVICTION_MIN_IDLE_SECONDS`` and otherwise lets
+    the count exceed the cap rather than close one that may be mid-query. A
+    closed user's next call simply exchanges and connects again.
     """
 
     def __init__(
-        self, settings: Mapping[str, Any], exchanger: TokenExchangeSource
+        self,
+        settings: Mapping[str, Any],
+        exchanger: TokenExchangeSource,
+        *,
+        idle_timeout: float = CLUSTER_JWT_CONNECTION_IDLE_TIMEOUT_SECONDS,
+        max_connections: int = CLUSTER_JWT_MAX_CONNECTIONS,
     ) -> None:
+        """``idle_timeout`` (seconds) and ``max_connections`` bound the
+        per-user connections; 0 disables either. Fixed by the constants in
+        production, not configurable."""
         self._settings = settings
         self._exchanger = exchanger
         self._clusters: dict[str, _UserCluster] = {}
         self._subject_locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
+        self._idle_timeout = idle_timeout
+        self._max_connections = max_connections
+        self._last_sweep = 0.0
 
     def get_cluster(self, ctx: Context) -> Cluster:
         """Return the caller's cluster, connecting or re-authenticating as needed."""
         subject, token = self._cluster_token()
+        now = time.time()
+        self._sweep(now, caller=subject)
         with self._lock_for(subject):
             entry = self._clusters.get(subject)
             if entry is None:
@@ -171,9 +202,10 @@ class TokenExchangeOperationalClusterProvider:
                     self._settings.get("ca_cert_path"),
                 )
                 with self._guard:
-                    self._clusters[subject] = _UserCluster(cluster, token)
+                    self._clusters[subject] = _UserCluster(cluster, token, now)
                 logger.info("Opened cluster connection for subject=%s", subject)
                 return cluster
+            entry.last_used = now
             if token != entry.applied_token:
                 entry.cluster.set_authenticator(JwtAuthenticator(token))
                 entry.applied_token = token
@@ -186,8 +218,103 @@ class TokenExchangeOperationalClusterProvider:
 
     def rest_auth(self) -> dict[str, Any]:
         """httpx keyword arguments for a direct REST call, as the calling user."""
-        _, token = self._cluster_token()
+        subject, token = self._cluster_token()
+        with self._guard:
+            entry = self._clusters.get(subject)
+            if entry is not None:
+                entry.last_used = time.time()
         return {"headers": {"Authorization": f"Bearer {token}"}}
+
+    # --- bounding per-user connections -------------------------------------
+
+    def _sweep(self, now: float, caller: str) -> None:
+        """Close idle connections and enforce the cap. Never touches ``caller``.
+
+        Cheap when there is nothing to do: runs at most once per sweep
+        interval, except that a new user arriving at the cap is always checked.
+        """
+        if not self._idle_timeout and not self._max_connections:
+            return
+        with self._guard:
+            arriving = caller not in self._clusters
+            at_cap = bool(self._max_connections) and (
+                len(self._clusters) + arriving > self._max_connections
+            )
+            due = (
+                now - self._last_sweep >= CLUSTER_JWT_CONNECTION_SWEEP_INTERVAL_SECONDS
+            )
+            if not (due or (arriving and at_cap)):
+                return
+            if due:
+                self._last_sweep = now
+            others = [
+                (subject, entry.last_used)
+                for subject, entry in self._clusters.items()
+                if subject != caller
+            ]
+            open_after = len(self._clusters) + arriving
+
+        victims: list[tuple[str, float, str]] = []
+        if self._idle_timeout:
+            for subject, last_used in others:
+                if now - last_used > self._idle_timeout:
+                    victims.append((subject, last_used, "idle"))
+        if self._max_connections:
+            remaining = open_after - len(victims)
+            chosen = {subject for subject, _, _ in victims}
+            lru = sorted(
+                (item for item in others if item[0] not in chosen),
+                key=lambda item: item[1],
+            )
+            for subject, last_used in lru:
+                if remaining <= self._max_connections:
+                    break
+                if now - last_used < CLUSTER_JWT_EVICTION_MIN_IDLE_SECONDS:
+                    break  # sorted oldest first: the rest are more recent still
+                victims.append((subject, last_used, "cap"))
+                remaining -= 1
+            if remaining > self._max_connections:
+                logger.warning(
+                    "%d per-user cluster connections open, above the cap of %d: "
+                    "every other connection was used in the last %ds and may be "
+                    "serving a call, so none was closed",
+                    remaining,
+                    self._max_connections,
+                    CLUSTER_JWT_EVICTION_MIN_IDLE_SECONDS,
+                )
+
+        for subject, last_used, reason in victims:
+            self._close_if_unused(subject, last_used, now, reason)
+
+    def _close_if_unused(
+        self, subject: str, seen_last_used: float, now: float, reason: str
+    ) -> None:
+        """Close ``subject``'s connection unless it was used since it was picked.
+
+        Takes the user's lock without waiting: if a call for that user holds
+        it, the user is active and the connection is left alone.
+        """
+        lock = self._lock_for(subject)
+        if not lock.acquire(blocking=False):
+            return
+        try:
+            with self._guard:
+                entry = self._clusters.get(subject)
+                if entry is None or entry.last_used != seen_last_used:
+                    return
+                del self._clusters[subject]
+        finally:
+            lock.release()
+        try:
+            entry.cluster.close()
+        except Exception:
+            logger.warning("Error closing a per-user cluster connection", exc_info=True)
+        logger.info(
+            "Closed cluster connection for subject=%s (%s; unused for %ds)",
+            subject,
+            "idle timeout" if reason == "idle" else "connection cap",
+            int(now - seen_last_used),
+        )
 
     def _cluster_token(self) -> tuple[str, str]:
         """``(subject, JWT2)`` for the user behind the current request."""
@@ -254,6 +381,8 @@ class TokenExchangeOperationalClusterProvider:
             ),
             "ca_cert_path_configured": bool(s.get("ca_cert_path")),
             "cluster_connections_open": len(self._clusters),
+            "cluster_connection_idle_timeout_seconds": self._idle_timeout,
+            "cluster_max_connections": self._max_connections,
         }
 
     def is_connected(self, ctx: Context) -> bool:

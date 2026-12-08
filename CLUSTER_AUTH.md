@@ -160,6 +160,20 @@ MCP server ──JWT2──► Couchbase cluster (that user's RBAC)
    keep reaching the cluster through the cache.
 4. Each user gets their own cluster connection in the process, renewed in
    place with `set_authenticator`. REST calls send that user's JWT2.
+5. Per-user connections are bounded, with no background thread. On incoming
+   calls (at most once a minute, and always when a new user arrives at the
+   cap):
+   - a connection unused for **30 minutes** is closed;
+   - at most **100** connections stay open per process. A new user beyond
+     that closes the least recently used one, but only one unused for at
+     least 5 minutes. The server cannot tell when a tool has finished with a
+     connection, so a recently used one may still be running a query. If
+     every candidate is that recent, the cap is exceeded and a warning is
+     logged instead.
+
+   A closed user's next call exchanges again and reconnects (about a second).
+   These limits are fixed for now and not configurable.
+   `get_server_configuration_status` reports `cluster_connections_open`.
 
 The server adds no claims and does no scope-to-role mapping: what the user can
 do in the cluster is decided entirely by the cluster's RBAC for that user.

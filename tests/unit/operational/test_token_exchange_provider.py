@@ -221,3 +221,219 @@ class TestFactory:
             assert isinstance(provider, JwtOperationalClusterProvider)
         finally:
             provider.close()  # type: ignore[attr-defined]
+
+
+# --- bounding per-user connections -------------------------------------------
+
+CLOCK = "providers.operational_jwt.time.time"
+IDLE = 1800
+SWEEP = 60
+MIN_IDLE = 300
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 1_700_000_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    fake = _Clock()
+    monkeypatch.setattr(CLOCK, fake)
+    return fake
+
+
+def _bounded(
+    subjects: list[str], idle_timeout: float = IDLE, max_connections: int = 100
+):
+    exchanger = _StubExchanger({s: [f"jwt2-{s}"] for s in subjects})
+    provider = TokenExchangeOperationalClusterProvider(
+        settings=SETTINGS,
+        exchanger=exchanger,  # type: ignore[arg-type]
+        idle_timeout=idle_timeout,
+        max_connections=max_connections,
+    )
+    clusters = {s: MagicMock(name=f"cluster-{s}") for s in subjects}
+    return provider, clusters
+
+
+def _call_as(provider, clusters, subject: str):
+    with (
+        patch(ACCESS, return_value=_access(subject)),
+        patch(CONNECT, side_effect=lambda *a: clusters[subject]),
+    ):
+        return provider.get_cluster(MagicMock())
+
+
+def _open(provider) -> set[str]:
+    return set(provider._clusters)
+
+
+class TestIdleTimeout:
+    def test_idle_connection_is_closed_on_another_users_call(
+        self, clock: _Clock
+    ) -> None:
+        provider, clusters = _bounded(["alice", "bob"])
+        _call_as(provider, clusters, "alice")
+        clock.now += IDLE + 1
+        _call_as(provider, clusters, "bob")
+
+        clusters["alice"].close.assert_called_once()
+        assert _open(provider) == {"bob"}
+
+    def test_connection_used_within_the_timeout_stays_open(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["alice", "bob"])
+        _call_as(provider, clusters, "alice")
+        clock.now += IDLE - 10
+        _call_as(provider, clusters, "alice")  # activity resets the idle clock
+        clock.now += IDLE - 10
+        _call_as(provider, clusters, "bob")
+
+        clusters["alice"].close.assert_not_called()
+        assert _open(provider) == {"alice", "bob"}
+
+    def test_returning_user_reconnects_after_being_closed(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["alice", "bob"])
+        _call_as(provider, clusters, "alice")
+        clock.now += IDLE + 1
+        _call_as(provider, clusters, "bob")
+        fresh = MagicMock(name="alice-again")
+        clusters["alice"] = fresh
+
+        assert _call_as(provider, clusters, "alice") is fresh
+        assert _open(provider) == {"alice", "bob"}
+
+    def test_the_callers_own_connection_is_never_swept(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["alice"])
+        first = _call_as(provider, clusters, "alice")
+        clock.now += IDLE * 3
+        assert _call_as(provider, clusters, "alice") is first
+        first.close.assert_not_called()
+
+    def test_sweeps_are_throttled(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["alice", "bob"])
+        start = clock.now
+        _call_as(provider, clusters, "alice")  # sweep runs at start
+        clock.now = start + IDLE - 30
+        _call_as(provider, clusters, "bob")  # sweep runs; alice not idle yet
+
+        clock.now = start + IDLE + 1  # alice now idle, but next sweep not due
+        _call_as(provider, clusters, "bob")
+        clusters["alice"].close.assert_not_called()
+
+        clock.now = start + IDLE - 30 + SWEEP  # sweep due again
+        _call_as(provider, clusters, "bob")
+        clusters["alice"].close.assert_called_once()
+
+    def test_a_user_mid_call_is_not_closed(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["alice", "bob"])
+        _call_as(provider, clusters, "alice")
+        clock.now += IDLE + 1
+        with provider._lock_for("alice"):  # a call for alice is in progress
+            _call_as(provider, clusters, "bob")
+        clusters["alice"].close.assert_not_called()
+        assert "alice" in _open(provider)
+
+    def test_rest_calls_count_as_use(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["alice", "bob"])
+        _call_as(provider, clusters, "alice")
+        clock.now += IDLE - 10
+        with patch(ACCESS, return_value=_access("alice")):
+            provider.rest_auth()
+        clock.now += 20
+        _call_as(provider, clusters, "bob")
+        clusters["alice"].close.assert_not_called()
+
+    def test_zero_disables(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["alice", "bob"], idle_timeout=0)
+        _call_as(provider, clusters, "alice")
+        clock.now += IDLE * 10
+        _call_as(provider, clusters, "bob")
+        clusters["alice"].close.assert_not_called()
+
+    def test_close_failure_does_not_break_the_call(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["alice", "bob"])
+        _call_as(provider, clusters, "alice")
+        clusters["alice"].close.side_effect = RuntimeError("already gone")
+        clock.now += IDLE + 1
+        assert _call_as(provider, clusters, "bob") is clusters["bob"]
+        assert _open(provider) == {"bob"}
+
+
+class TestConnectionCap:
+    def test_new_user_at_the_cap_evicts_the_least_recently_used(
+        self, clock: _Clock
+    ) -> None:
+        provider, clusters = _bounded(["a", "b", "c"], max_connections=2)
+        _call_as(provider, clusters, "a")
+        clock.now += 10
+        _call_as(provider, clusters, "b")
+        clock.now += MIN_IDLE + 10  # both idle long enough to be evicted
+
+        _call_as(provider, clusters, "c")
+
+        clusters["a"].close.assert_called_once()  # oldest
+        clusters["b"].close.assert_not_called()
+        assert _open(provider) == {"b", "c"}
+
+    def test_recently_used_connections_are_not_evicted(
+        self, clock: _Clock, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        provider, clusters = _bounded(["a", "b", "c"], max_connections=2)
+        _call_as(provider, clusters, "a")
+        _call_as(provider, clusters, "b")
+        clock.now += MIN_IDLE - 10  # may still be serving calls
+
+        _call_as(provider, clusters, "c")
+
+        clusters["a"].close.assert_not_called()
+        clusters["b"].close.assert_not_called()
+        assert _open(provider) == {"a", "b", "c"}
+        assert "above the cap of 2" in caplog.text
+
+    def test_existing_user_at_the_cap_evicts_nothing(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["a", "b"], max_connections=2)
+        _call_as(provider, clusters, "a")
+        _call_as(provider, clusters, "b")
+        clock.now += MIN_IDLE + 10
+        _call_as(provider, clusters, "a")
+        clusters["b"].close.assert_not_called()
+
+    def test_idle_and_cap_together(self, clock: _Clock) -> None:
+        provider, clusters = _bounded(["a", "b", "c"], max_connections=2)
+        _call_as(provider, clusters, "a")
+        clock.now += IDLE + 1
+        _call_as(provider, clusters, "b")  # a closed as idle
+        _call_as(provider, clusters, "c")  # room again: nothing evicted
+        clusters["b"].close.assert_not_called()
+        assert _open(provider) == {"b", "c"}
+
+    def test_configuration_reports_the_limits(self) -> None:
+        provider, _ = _bounded([], idle_timeout=IDLE, max_connections=100)
+        config = provider.get_configuration(MagicMock())
+        assert config["cluster_connection_idle_timeout_seconds"] == IDLE
+        assert config["cluster_max_connections"] == 100
+
+
+def test_production_defaults() -> None:
+    from cb_mcp.utils.constants import (  # noqa: PLC0415
+        CLUSTER_JWT_CONNECTION_IDLE_TIMEOUT_SECONDS,
+        CLUSTER_JWT_CONNECTION_SWEEP_INTERVAL_SECONDS,
+        CLUSTER_JWT_EVICTION_MIN_IDLE_SECONDS,
+        CLUSTER_JWT_MAX_CONNECTIONS,
+    )
+
+    assert CLUSTER_JWT_CONNECTION_IDLE_TIMEOUT_SECONDS == IDLE
+    assert CLUSTER_JWT_MAX_CONNECTIONS == 100
+    assert CLUSTER_JWT_EVICTION_MIN_IDLE_SECONDS == MIN_IDLE
+    assert CLUSTER_JWT_CONNECTION_SWEEP_INTERVAL_SECONDS == SWEEP
+    provider = TokenExchangeOperationalClusterProvider(
+        settings=SETTINGS,
+        exchanger=_StubExchanger({}),  # type: ignore[arg-type]
+    )
+    config = provider.get_configuration(MagicMock())
+    assert config["cluster_connection_idle_timeout_seconds"] == IDLE
+    assert config["cluster_max_connections"] == 100
