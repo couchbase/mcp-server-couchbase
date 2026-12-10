@@ -33,6 +33,7 @@ and can mint a token audienced for the cluster works.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -283,10 +284,13 @@ class TokenExchangeSource:
     The server adds no claims and performs no scope-to-role translation: what
     JWT2 grants is decided by the authorization server and the cluster.
 
-    One instance per server process. Exchanged tokens are cached per subject
-    (the validated JWT1 ``sub``) and reused until they near expiry. A cached
-    JWT2 never outlives the JWT1 it was exchanged from, so a user whose MCP
-    session has expired cannot keep reaching the cluster through the cache.
+    One instance per server process. An exchanged token is cached for the
+    exact JWT1 it was exchanged from (subject plus a SHA-256 digest of JWT1)
+    and reused until it nears expiry. Keying by subject alone would hand a
+    JWT2 obtained with one token to a different token for the same user, one
+    from another client, with narrower scopes or from a new session, and so
+    bypass whatever the authorization server would decide for that token. A
+    cached JWT2 never outlives the JWT1 it was exchanged from.
 
     Fails closed exactly like :class:`ClusterTokenSource`: a failed exchange
     raises and leaves nothing cached for that subject.
@@ -303,7 +307,7 @@ class TokenExchangeSource:
             timeout=CLUSTER_JWT_TOKEN_REQUEST_TIMEOUT_SECONDS
         )
         self._owns_client = http_client is None
-        self._cache: dict[str, _ExchangedToken] = {}
+        self._cache: dict[tuple[str, str], _ExchangedToken] = {}
         # One lock per subject, so one user's slow exchange does not block
         # every other user's tool call. _guard protects the two dicts.
         self._subject_locks: dict[str, threading.Lock] = {}
@@ -327,7 +331,8 @@ class TokenExchangeSource:
 
         Args:
             subject_token: The caller's validated MCP access token (JWT1).
-            subject: Its ``sub`` claim; the cache key.
+                With ``subject``, the cache key (as a digest; never stored).
+            subject: Its ``sub`` claim.
             subject_expires_at: JWT1's ``exp`` (Unix seconds), when known. The
                 cached JWT2 is capped at this time.
 
@@ -335,16 +340,25 @@ class TokenExchangeSource:
             ClusterTokenError: when the exchange fails. The caller must not
                 fall back to another credential.
         """
+        key = (subject, _digest(subject_token))
         with self._lock_for(subject):
-            cached = self._cache.get(subject)
+            cached = self._cache.get(key)
             if cached is not None and not _stale(cached.expires_at):
                 return cached.token
-            return self._exchange(subject_token, subject, subject_expires_at)
+            return self._exchange(subject_token, key, subject_expires_at)
 
-    def invalidate(self, subject: str) -> None:
-        """Drop ``subject``'s cached token so the next call exchanges again."""
+    def invalidate(self, subject: str, subject_token: str | None = None) -> None:
+        """Drop cached tokens so the next call exchanges again.
+
+        With ``subject_token``, only the JWT2 exchanged from that JWT1;
+        without it, every JWT2 cached for ``subject``.
+        """
         with self._guard:
-            self._cache.pop(subject, None)
+            if subject_token is not None:
+                self._cache.pop((subject, _digest(subject_token)), None)
+                return
+            for key in [k for k in self._cache if k[0] == subject]:
+                del self._cache[key]
 
     def close(self) -> None:
         if self._owns_client:
@@ -358,10 +372,15 @@ class TokenExchangeSource:
             return lock
 
     def _exchange(
-        self, subject_token: str, subject: str, subject_expires_at: float | None
+        self,
+        subject_token: str,
+        key: tuple[str, str],
+        subject_expires_at: float | None,
     ) -> str:
-        """Perform the exchange. Caller holds ``subject``'s lock."""
-        renewal = subject in self._cache
+        """Perform the exchange. Caller holds the subject's lock."""
+        subject = key[0]
+        with self._guard:
+            renewal = any(k[0] == subject for k in self._cache)
         payload: dict[str, str] = {
             "grant_type": CLUSTER_JWT_GRANT_TOKEN_EXCHANGE,
             "client_id": self._config.client_id,
@@ -377,7 +396,7 @@ class TokenExchangeSource:
         try:
             response = self._client.post(self._config.token_url, data=payload)
         except httpx.HTTPError as e:
-            self.invalidate(subject)
+            self.invalidate(subject, subject_token)
             logger.error(
                 "Cluster token exchange failed for subject=%s: could not reach "
                 "the authorization server at %s (%s)",
@@ -391,7 +410,7 @@ class TokenExchangeSource:
             ) from e
 
         if response.status_code != httpx.codes.OK:
-            self.invalidate(subject)
+            self.invalidate(subject, subject_token)
             # As for client credentials, the body is not logged or raised: it
             # can echo the request, which carries the user's token and the
             # client secret.
@@ -413,7 +432,7 @@ class TokenExchangeSource:
         try:
             token, lifetime = _parse_token_response(response)
         except ClusterTokenError:
-            self.invalidate(subject)
+            self.invalidate(subject, subject_token)
             raise
 
         expires_at = time.time() + lifetime
@@ -422,7 +441,7 @@ class TokenExchangeSource:
 
         with self._guard:
             self._prune()
-            self._cache[subject] = _ExchangedToken(token, expires_at)
+            self._cache[key] = _ExchangedToken(token, expires_at)
         logger.info(
             "Cluster token %s by exchange (subject=%s, client_id=%s, "
             "audience=%s, lifetime=%ss)",
@@ -440,6 +459,11 @@ class TokenExchangeSource:
         now = time.time()
         for key in [k for k, v in self._cache.items() if v.expires_at <= now]:
             del self._cache[key]
+
+
+def _digest(token: str) -> str:
+    """Cache key for a JWT1: identifies it without keeping the token itself."""
+    return hashlib.sha256(token.encode()).hexdigest()
 
 
 def _stale(expires_at: float) -> bool:

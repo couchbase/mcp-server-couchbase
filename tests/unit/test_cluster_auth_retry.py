@@ -254,7 +254,7 @@ class TestProviderHooks:
         access = SimpleNamespace(token="jwt1", claims={"sub": "alice"}, expires_at=1)
         with patch("providers.operational_jwt.get_access_token", return_value=access):
             assert provider.on_cluster_auth_rejected() is True
-        exchanger.invalidate.assert_called_once_with("alice")
+        exchanger.invalidate.assert_called_once_with("alice", "jwt1")
 
     def test_token_exchange_without_caller_declines(self) -> None:
         exchanger = MagicMock()

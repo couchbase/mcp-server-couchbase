@@ -309,3 +309,53 @@ class TestNoLeakage:
             assert JWT1_ALICE not in text
             assert "jwt2-alice" not in text
         assert "subject=alice" in caplog.text
+
+
+class TestCacheIsBoundToTheJwt1:
+    """Regression (PR #389 review): JWT2 was cached by subject alone, so a
+    different JWT1 for the same user (another client, narrower scopes, a new
+    session) reused a JWT2 obtained with the first one, bypassing whatever the
+    authorization server would have decided for the second."""
+
+    def test_a_different_jwt1_for_the_same_user_is_exchanged(self) -> None:
+        source, client = _source([_ok("jwt2-broad"), _ok("jwt2-narrow")])
+        assert source.token_for("jwt1-broad", "alice") == "jwt2-broad"
+        assert source.token_for("jwt1-narrow", "alice") == "jwt2-narrow"
+        assert [d["subject_token"] for _, d in client.calls] == [
+            "jwt1-broad",
+            "jwt1-narrow",
+        ]
+
+    def test_each_jwt1_keeps_its_own_jwt2(self) -> None:
+        source, client = _source([_ok("jwt2-a"), _ok("jwt2-b")])
+        source.token_for("jwt1-a", "alice")
+        source.token_for("jwt1-b", "alice")
+        assert source.token_for("jwt1-a", "alice") == "jwt2-a"
+        assert source.token_for("jwt1-b", "alice") == "jwt2-b"
+        assert len(client.calls) == 2
+
+    def test_invalidate_with_a_token_drops_only_that_entry(self) -> None:
+        source, client = _source([_ok("jwt2-a"), _ok("jwt2-b"), _ok("jwt2-a2")])
+        source.token_for("jwt1-a", "alice")
+        source.token_for("jwt1-b", "alice")
+        source.invalidate("alice", "jwt1-a")
+        assert source.token_for("jwt1-b", "alice") == "jwt2-b"  # still cached
+        assert source.token_for("jwt1-a", "alice") == "jwt2-a2"  # re-exchanged
+        assert len(client.calls) == 3
+
+    def test_invalidate_without_a_token_drops_every_entry_for_the_user(
+        self,
+    ) -> None:
+        source, _ = _source([_ok("a"), _ok("b"), _ok("bob"), _ok("a2"), _ok("b2")])
+        source.token_for("jwt1-a", "alice")
+        source.token_for("jwt1-b", "alice")
+        source.token_for(JWT1_BOB, "bob")
+        source.invalidate("alice")
+        assert source.token_for(JWT1_BOB, "bob") == "bob"
+        assert source.token_for("jwt1-a", "alice") == "a2"
+        assert source.token_for("jwt1-b", "alice") == "b2"
+
+    def test_the_cache_does_not_hold_jwt1(self) -> None:
+        source, _ = _source([_ok("jwt2")])
+        source.token_for(JWT1_ALICE, "alice")
+        assert JWT1_ALICE not in repr(source._cache)

@@ -134,6 +134,14 @@ class JwtOperationalClusterProvider:
         return self._cluster is not None
 
 
+#: A connection's authorization context: subject, OAuth client (``azp``) and
+#: granted scopes of the JWT1 behind it. The authorization server may issue a
+#: different JWT2 for a different client or scope set, so calls in different
+#: contexts never share a connection (whose authenticator is swapped per
+#: call); a refreshed JWT1 in the same context keeps reusing it.
+_ConnKey = tuple[str, str, tuple[str, ...]]
+
+
 @dataclass
 class _UserCluster:
     cluster: Cluster
@@ -147,8 +155,9 @@ class TokenExchangeOperationalClusterProvider:
     For each tool call it takes the caller's validated MCP OAuth token (JWT1),
     exchanges it for a cluster token (JWT2) through the token-exchange source,
     and returns a cluster connection authenticated as that user. Connections
-    are cached per subject in this process: one ``Cluster`` per user, renewed
-    in place with ``set_authenticator`` when the user's JWT2 changes.
+    are cached per authorization context (subject, OAuth client and scopes,
+    see ``_ConnKey``): one ``Cluster`` per user and context, renewed in place
+    with ``set_authenticator`` when its JWT2 changes.
 
     The provider adds nothing to JWT2 and decides nothing about access: the
     cluster resolves the subject (without JIT) or its groups/roles claims (with
@@ -181,8 +190,8 @@ class TokenExchangeOperationalClusterProvider:
         production, not configurable."""
         self._settings = settings
         self._exchanger = exchanger
-        self._clusters: dict[str, _UserCluster] = {}
-        self._subject_locks: dict[str, threading.Lock] = {}
+        self._clusters: dict[_ConnKey, _UserCluster] = {}
+        self._subject_locks: dict[_ConnKey, threading.Lock] = {}
         self._guard = threading.Lock()
         self._idle_timeout = idle_timeout
         self._max_connections = max_connections
@@ -196,12 +205,12 @@ class TokenExchangeOperationalClusterProvider:
         fetching apply its older token over a newer one another call had just
         applied.
         """
-        access, subject = self._caller()
+        access, subject, key = self._caller()
         now = time.time()
-        self._sweep(now, caller=subject)
-        with self._lock_for(subject):
+        self._sweep(now, caller=key)
+        with self._lock_for(key):
             token = self._jwt2(access, subject)
-            entry = self._clusters.get(subject)
+            entry = self._clusters.get(key)
             if entry is None:
                 cluster = connect_to_couchbase_cluster_with_jwt(
                     self._settings.get("connection_string"),  # type: ignore[arg-type]
@@ -209,7 +218,7 @@ class TokenExchangeOperationalClusterProvider:
                     self._settings.get("ca_cert_path"),
                 )
                 with self._guard:
-                    self._clusters[subject] = _UserCluster(cluster, token, now)
+                    self._clusters[key] = _UserCluster(cluster, token, now)
                 logger.info("Opened cluster connection for subject=%s", subject)
                 return cluster
             entry.last_used = now
@@ -225,17 +234,17 @@ class TokenExchangeOperationalClusterProvider:
 
     def rest_auth(self) -> dict[str, Any]:
         """httpx keyword arguments for a direct REST call, as the calling user."""
-        access, subject = self._caller()
+        access, subject, key = self._caller()
         token = self._jwt2(access, subject)
         with self._guard:
-            entry = self._clusters.get(subject)
+            entry = self._clusters.get(key)
             if entry is not None:
                 entry.last_used = time.time()
         return {"headers": {"Authorization": f"Bearer {token}"}}
 
     # --- bounding per-user connections -------------------------------------
 
-    def _sweep(self, now: float, caller: str) -> None:
+    def _sweep(self, now: float, caller: _ConnKey) -> None:
         """Close idle connections and enforce the cap. Never touches ``caller``.
 
         Cheap when there is nothing to do: runs at most once per sweep
@@ -262,7 +271,7 @@ class TokenExchangeOperationalClusterProvider:
             ]
             open_after = len(self._clusters) + arriving
 
-        victims: list[tuple[str, float, str]] = []
+        victims: list[tuple[_ConnKey, float, str]] = []
         if self._idle_timeout:
             for subject, last_used in others:
                 if now - last_used > self._idle_timeout:
@@ -295,22 +304,22 @@ class TokenExchangeOperationalClusterProvider:
             self._close_if_unused(subject, last_used, now, reason)
 
     def _close_if_unused(
-        self, subject: str, seen_last_used: float, now: float, reason: str
+        self, key: _ConnKey, seen_last_used: float, now: float, reason: str
     ) -> None:
-        """Close ``subject``'s connection unless it was used since it was picked.
+        """Close ``key``'s connection unless it was used since it was picked.
 
         Takes the user's lock without waiting: if a call for that user holds
         it, the user is active and the connection is left alone.
         """
-        lock = self._lock_for(subject)
+        lock = self._lock_for(key)
         if not lock.acquire(blocking=False):
             return
         try:
             with self._guard:
-                entry = self._clusters.get(subject)
+                entry = self._clusters.get(key)
                 if entry is None or entry.last_used != seen_last_used:
                     return
-                del self._clusters[subject]
+                del self._clusters[key]
         finally:
             lock.release()
         try:
@@ -319,13 +328,13 @@ class TokenExchangeOperationalClusterProvider:
             logger.warning("Error closing a per-user cluster connection", exc_info=True)
         logger.info(
             "Closed cluster connection for subject=%s (%s; unused for %ds)",
-            subject,
+            key[0],
             "idle timeout" if reason == "idle" else "connection cap",
             int(now - seen_last_used),
         )
 
-    def _caller(self) -> tuple[Any, str]:
-        """``(access token, subject)`` for the user behind the current request.
+    def _caller(self) -> tuple[Any, str, _ConnKey]:
+        """``(access token, subject, connection key)`` for the current request.
 
         Reads the validated JWT1 only; no network call.
         """
@@ -341,7 +350,7 @@ class TokenExchangeOperationalClusterProvider:
                 "The caller's OAuth access token has no 'sub' claim, so there is "
                 "no user identity to exchange for a cluster token."
             )
-        return access, subject
+        return access, subject, _connection_key(access, subject)
 
     def _jwt2(self, access: Any, subject: str) -> str:
         """The caller's JWT2, from the exchanger's cache or a new exchange."""
@@ -357,14 +366,14 @@ class TokenExchangeOperationalClusterProvider:
         subject = (access.claims or {}).get("sub") if access is not None else None
         if not isinstance(subject, str) or not subject:
             return False
-        self._exchanger.invalidate(subject)
+        self._exchanger.invalidate(subject, access.token)
         return True
 
-    def _lock_for(self, subject: str) -> threading.Lock:
+    def _lock_for(self, key: _ConnKey) -> threading.Lock:
         with self._guard:
-            lock = self._subject_locks.get(subject)
+            lock = self._subject_locks.get(key)
             if lock is None:
-                lock = self._subject_locks[subject] = threading.Lock()
+                lock = self._subject_locks[key] = threading.Lock()
             return lock
 
     def close(self) -> None:
@@ -402,3 +411,14 @@ class TokenExchangeOperationalClusterProvider:
     def is_connected(self, ctx: Context) -> bool:
         """True if any user's cluster connection is open in this process."""
         return bool(self._clusters)
+
+
+def _connection_key(access: Any, subject: str) -> _ConnKey:
+    """The authorization context of a validated JWT1. See ``_ConnKey``."""
+    claims = access.claims or {}
+    client = claims.get("azp") or getattr(access, "client_id", None) or ""
+    scopes = getattr(access, "scopes", None)
+    if not scopes:
+        raw = claims.get("scope") or claims.get("scp") or ()
+        scopes = raw.split() if isinstance(raw, str) else list(raw)
+    return (subject, str(client), tuple(sorted({str(s) for s in scopes})))

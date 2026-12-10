@@ -268,8 +268,13 @@ def _call_as(provider, clusters, subject: str):
         return provider.get_cluster(MagicMock())
 
 
+def _key(subject: str) -> tuple[str, str, tuple[str, ...]]:
+    """Connection key for ``_access(subject)`` (no client, no scopes)."""
+    return (subject, "", ())
+
+
 def _open(provider) -> set[str]:
-    return set(provider._clusters)
+    return {key[0] for key in provider._clusters}
 
 
 class TestIdleTimeout:
@@ -332,7 +337,7 @@ class TestIdleTimeout:
         provider, clusters = _bounded(["alice", "bob"])
         _call_as(provider, clusters, "alice")
         clock.now += IDLE + 1
-        with provider._lock_for("alice"):  # a call for alice is in progress
+        with provider._lock_for(_key("alice")):  # a call for alice is in progress
             _call_as(provider, clusters, "bob")
         clusters["alice"].close.assert_not_called()
         assert "alice" in _open(provider)
@@ -450,7 +455,7 @@ class TestTokenAppliedUnderTheUsersLock:
         real = exchanger.token_for
 
         def token_for(*args: Any, **kwargs: Any) -> str:
-            held.append(provider._lock_for("alice").locked())
+            held.append(provider._lock_for(_key("alice")).locked())
             return real(*args, **kwargs)
 
         exchanger.token_for = token_for  # type: ignore[method-assign]
@@ -506,4 +511,92 @@ class TestTokenAppliedUnderTheUsersLock:
 
         # A applies its token, then B applies the newer one: newest wins.
         assert applied == [old, new]
-        assert provider._clusters["alice"].applied_token is new
+        assert provider._clusters[_key("alice")].applied_token is new
+
+
+def _access_ctx(
+    sub: str,
+    token: str = "jwt1",  # noqa: S107
+    client: str = "mcp-client",
+    scopes: tuple[str, ...] = ("couchbase-mcp:read", "couchbase-mcp:write"),
+):
+    return SimpleNamespace(
+        token=token,
+        claims={"sub": sub, "azp": client},
+        expires_at=999,
+        client_id=client,
+        scopes=list(scopes),
+    )
+
+
+class TestConnectionsPerAuthorizationContext:
+    """Regression (PR #389 review): calls whose JWT1s differ in client or
+    scopes may get different JWT2s, so they must not share a connection whose
+    authenticator is swapped per call. A refreshed JWT1 in the same context
+    keeps using the same connection."""
+
+    def _provider(self):
+        exchanger = MagicMock()
+        exchanger.token_for.side_effect = lambda jwt1, *_a, **_k: f"jwt2-for-{jwt1}"
+        provider = TokenExchangeOperationalClusterProvider(
+            settings=SETTINGS, exchanger=exchanger
+        )
+        return provider
+
+    def _call(self, provider, access, cluster):
+        with (
+            patch(ACCESS, return_value=access),
+            patch(CONNECT, return_value=cluster) as connect,
+            patch("providers.operational_jwt.JwtAuthenticator", side_effect=str),
+        ):
+            got = provider.get_cluster(MagicMock())
+        return got, connect
+
+    def test_refreshed_jwt1_reuses_the_connection(self) -> None:
+        provider = self._provider()
+        cluster = MagicMock()
+        self._call(provider, _access_ctx("alice", token="jwt1-v1"), cluster)
+        got, connect = self._call(
+            provider, _access_ctx("alice", token="jwt1-v2"), MagicMock()
+        )
+        assert got is cluster
+        connect.assert_not_called()
+        cluster.set_authenticator.assert_called_once_with("jwt2-for-jwt1-v2")
+
+    def test_a_different_client_gets_its_own_connection(self) -> None:
+        provider = self._provider()
+        first, second = MagicMock(), MagicMock()
+        self._call(provider, _access_ctx("alice", client="vscode"), first)
+        got, _ = self._call(provider, _access_ctx("alice", client="cli"), second)
+        assert got is second
+        first.set_authenticator.assert_not_called()
+
+    def test_different_scopes_get_their_own_connection(self) -> None:
+        provider = self._provider()
+        broad, narrow = MagicMock(), MagicMock()
+        self._call(provider, _access_ctx("alice"), broad)
+        got, _ = self._call(
+            provider, _access_ctx("alice", scopes=("couchbase-mcp:read",)), narrow
+        )
+        assert got is narrow
+        broad.set_authenticator.assert_not_called()
+
+    def test_scope_order_does_not_matter(self) -> None:
+        provider = self._provider()
+        cluster = MagicMock()
+        self._call(provider, _access_ctx("alice", scopes=("a", "b")), cluster)
+        got, connect = self._call(
+            provider, _access_ctx("alice", scopes=("b", "a")), MagicMock()
+        )
+        assert got is cluster
+        connect.assert_not_called()
+
+    def test_scopes_fall_back_to_the_scope_claim(self) -> None:
+        access = SimpleNamespace(
+            token="t",
+            claims={"sub": "alice", "azp": "c", "scope": "b a"},
+            expires_at=1,
+        )
+        from providers.operational_jwt import _connection_key  # noqa: PLC0415
+
+        assert _connection_key(access, "alice") == ("alice", "c", ("a", "b"))
