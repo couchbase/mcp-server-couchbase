@@ -64,11 +64,16 @@ _SDK_AUTHENTICATION_EXCEPTION = "AuthenticationException"
 _QUERY_AUTHENTICATION_FAILURE = 2120
 #: How a REST 401 reads once a tool has turned it into text. The REST tools
 #: fail over across nodes and report the per-node errors as a message
-#: (``Failed to reach any host ...: Client error '401 Unauthorized' ...``), so
-#: the original ``httpx.HTTPStatusError`` is not always in the chain. These are
-#: the two exact forms this codebase produces: httpx's ``raise_for_status``
-#: text and the tools' own ``<path> rejected the request (401)``.
-_REST_401_MARKERS = ("401 Unauthorized", "rejected the request (401)")
+#: (``Failed to reach any host ...: Client error '401 Unauthorized' for url
+#: ...``), so the original ``httpx.HTTPStatusError`` is not always in the
+#: chain. These are the two exact envelopes this codebase produces: httpx's
+#: ``raise_for_status`` text and the tools' own ``<path> rejected the request
+#: (401)``. Matched only when no structured error is in the chain, since SDK
+#: error text embeds the SQL++ statement and its parameters.
+_REST_401_MARKERS = (
+    "Client error '401 Unauthorized' for url",
+    "rejected the request (401)",
+)
 
 
 def _chain(exc: BaseException) -> Iterator[BaseException]:
@@ -80,14 +85,11 @@ def _chain(exc: BaseException) -> Iterator[BaseException]:
         current = current.__cause__ or current.__context__
 
 
-def _is_rejection(exc: BaseException) -> bool:
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code == httpx.codes.UNAUTHORIZED
-    if any(marker in str(exc) for marker in _REST_401_MARKERS):
-        return True
-    module = type(exc).__module__ or ""
-    if not module.startswith("couchbase"):
-        return False
+def _is_sdk_error(exc: BaseException) -> bool:
+    return (type(exc).__module__ or "").startswith("couchbase")
+
+
+def _sdk_rejection(exc: BaseException) -> bool:
     if type(exc).__name__ == _SDK_AUTHENTICATION_EXCEPTION:
         return True
     context = getattr(exc, "context", None) or getattr(exc, "error_context", None)
@@ -96,8 +98,23 @@ def _is_rejection(exc: BaseException) -> bool:
 
 def is_cluster_auth_rejection(exc: BaseException) -> bool:
     """True when ``exc`` (or anything it was raised from) means the cluster
-    refused the credential itself, as opposed to refusing an operation."""
-    return any(_is_rejection(e) for e in _chain(exc))
+    refused the credential itself, as opposed to refusing an operation.
+
+    Structured evidence decides when there is any: an SDK exception in the
+    chain is classified by its type and error code only, an HTTP status error
+    by its status. Message text is consulted only for chains with neither,
+    and only for the exact REST envelopes in ``_REST_401_MARKERS``.
+    """
+    chain = list(_chain(exc))
+    sdk_errors = [e for e in chain if _is_sdk_error(e)]
+    if sdk_errors:
+        return any(_sdk_rejection(e) for e in sdk_errors)
+    http_errors = [e for e in chain if isinstance(e, httpx.HTTPStatusError)]
+    if http_errors:
+        return any(
+            e.response.status_code == httpx.codes.UNAUTHORIZED for e in http_errors
+        )
+    return any(marker in str(e) for e in chain for marker in _REST_401_MARKERS)
 
 
 def _find_ctx(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Context | None:

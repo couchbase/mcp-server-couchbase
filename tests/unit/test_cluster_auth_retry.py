@@ -396,3 +396,55 @@ class TestRealKvToolReportsRejection:
         assert out == {"exists": False}
         assert collection.exists.call_count == 2
         assert provider.discards == 1
+
+
+class TestStructuredEvidenceWins:
+    """Regression (PR #389 review): text matching ran before structured
+    classification, and SDK error text embeds the SQL++ statement, so a query
+    that merely *contained* "401 Unauthorized" was retried as an auth
+    rejection."""
+
+    QUERY = (
+        "SELECT \"Client error '401 Unauthorized' for url\" AS s "
+        "FROM `b` WHERE x = 'rejected the request (401)'"
+    )
+
+    def _sdk_query_error(self, code: int) -> Exception:
+        err = InternalServerFailureException(code)
+        err.args = (f"query failed {code}: statement={self.QUERY}",)
+        return err
+
+    def test_sdk_error_with_marker_in_query_text_is_not_a_rejection(self) -> None:
+        assert not is_cluster_auth_rejection(self._sdk_query_error(13014))
+
+    def test_tool_wrapped_sdk_error_with_marker_text_is_not_a_rejection(
+        self,
+    ) -> None:
+        # Tools raise RuntimeError(str(e)) from e: the outer text carries the
+        # query too, but the SDK error in the chain decides.
+        inner = self._sdk_query_error(3000)
+        try:
+            raise RuntimeError(f"Query failed: {inner}") from inner
+        except RuntimeError as outer:
+            assert not is_cluster_auth_rejection(outer)
+
+    def test_sdk_2120_is_still_a_rejection_whatever_the_text(self) -> None:
+        assert is_cluster_auth_rejection(self._sdk_query_error(2120))
+
+    def test_http_status_decides_over_text(self) -> None:
+        err = _http_error(403)
+        try:
+            raise RuntimeError("Client error '401 Unauthorized' for url 'x'") from err
+        except RuntimeError as outer:
+            assert not is_cluster_auth_rejection(outer)
+
+    def test_bare_401_phrase_is_not_enough(self) -> None:
+        assert not is_cluster_auth_rejection(RuntimeError("401 Unauthorized"))
+
+    def test_query_with_marker_is_not_retried(self) -> None:
+        provider = _Provider()
+        tool, calls = _tool([_wrapped_by_tool(self._sdk_query_error(13014))])
+        with pytest.raises(RuntimeError):
+            wrap_with_cluster_auth_retry(tool)(_ctx(provider), bucket_name="b")
+        assert len(calls) == 1
+        assert provider.discards == 0
