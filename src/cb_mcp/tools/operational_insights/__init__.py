@@ -92,7 +92,7 @@ TOOL_SET = ToolSet(
     # Category names accepted by --disabled-tools / --confirmation-required-tools.
     # Names match the operational server's where the meaning is the same.
     categories={
-        "mcp-setup-and-connectivity": (get_server_configuration_status,),
+        "cluster-setup-and-health": (get_server_configuration_status,),
         "data-model-and-schema": (
             operational_insights_get_databases_in_cluster,
             operational_insights_get_scopes_in_database,

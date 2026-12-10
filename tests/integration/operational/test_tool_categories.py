@@ -61,7 +61,7 @@ async def test_disabling_a_category_hides_exactly_its_tools(
     )
     assert names == baseline_tools - expected_removed
 
-    # The status tool lives in mcp-setup-and-connectivity, so it is gone too
+    # The status tool lives in cluster-setup-and-health, so it is gone too
     # when that category is disabled; otherwise it must report the category.
     if status is not None:
         assert expected_removed <= set(status["disabled_tools"])

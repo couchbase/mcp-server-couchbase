@@ -188,11 +188,19 @@ TOOL_SET = ToolSet(
     # Category names accepted by --disabled-tools / --confirmation-required-tools.
     # Every tool belongs to exactly one category (enforced by a unit test).
     categories={
-        "mcp-setup-and-connectivity": (
+        "cluster-setup-and-health": (
             get_server_configuration_status,
             test_cluster_connection,
             get_cluster_health_and_services,
             get_client_connectivity_report,
+            get_cluster_health_snapshot,
+            get_cluster_metrics,
+            get_cluster_tasks,
+            get_bucket_config,
+            get_cluster_system_events,
+            discover_tool_input_values,
+            get_cluster_query_vitals,
+            get_index_stats,
         ),
         "data-model-and-schema": (
             get_buckets_in_cluster,
@@ -224,6 +232,8 @@ TOOL_SET = ToolSet(
             create_index,
             build_index,
             drop_index,
+            get_active_queries,
+            delete_active_query,
         ),
         "search": (
             list_search_indexes,
@@ -241,18 +251,6 @@ TOOL_SET = ToolSet(
             get_queries_using_primary_index,
             get_queries_not_using_covering_index,
             get_queries_not_selective,
-        ),
-        "cluster-ops": (
-            get_cluster_health_snapshot,
-            get_cluster_metrics,
-            get_cluster_tasks,
-            get_bucket_config,
-            get_cluster_system_events,
-            discover_tool_input_values,
-            get_cluster_query_vitals,
-            get_index_stats,
-            get_active_queries,
-            delete_active_query,
         ),
     },
 )
