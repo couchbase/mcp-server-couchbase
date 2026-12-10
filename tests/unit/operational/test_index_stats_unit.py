@@ -499,8 +499,7 @@ class TestFanOutAcrossIndexNodes:
             result = fetch_index_stats_from_rest_api(
                 SimpleNamespace(),
                 "couchbase://a",
-                "Administrator",
-                "password",
+                {"auth": ("Administrator", "password")},
                 **kwargs,
             )
         return result, requested

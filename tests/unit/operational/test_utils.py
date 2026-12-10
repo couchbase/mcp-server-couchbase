@@ -122,6 +122,34 @@ class TestIndexUtilsFunctions:
         with pytest.raises(ValueError, match="connection_string"):
             validate_connection_settings({})
 
+    def test_validate_connection_settings_jwt_mode_needs_no_password(self) -> None:
+        """In cluster-JWT mode REST calls use a bearer token, not a password."""
+        settings = {
+            "connection_string": "couchbases://localhost",
+            "cluster_jwt_enabled": True,
+        }
+        # Should not raise
+        validate_connection_settings(settings)
+
+    def test_validate_connection_settings_jwt_mode_still_needs_connection_string(
+        self,
+    ) -> None:
+        """JWT mode relaxes the credentials, not the connection string."""
+        with pytest.raises(ValueError, match="connection_string"):
+            validate_connection_settings({"cluster_jwt_enabled": True})
+
+    def test_validate_connection_settings_static_mode_still_needs_password(
+        self,
+    ) -> None:
+        """With JWT off, a missing password is still an error."""
+        settings = {
+            "connection_string": "couchbase://localhost",
+            "username": "admin",
+            "cluster_jwt_enabled": False,
+        }
+        with pytest.raises(ValueError, match="password"):
+            validate_connection_settings(settings)
+
     def test_validate_connection_settings_client_cert_without_password(self) -> None:
         """A client certificate and key replace username/password."""
         validate_connection_settings(
@@ -1669,8 +1697,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             result = fetch_indexes_from_rest_api(
                 "couchbase://host1",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         assert result == indexes
@@ -1688,8 +1715,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             fetch_indexes_from_rest_api(
                 "couchbases://host1",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         called_url = mock_client.get.call_args[0][0]
@@ -1704,8 +1730,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             fetch_indexes_from_rest_api(
                 "couchbase://host1",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
                 bucket_name="b",
                 scope_name="s",
                 collection_name="c",
@@ -1729,14 +1754,15 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             fetch_indexes_from_rest_api(
                 "couchbase://host1",
-                "admin",
-                "secret",
+                {"auth": ("admin", "secret")},
             )
 
         assert mock_client.get.call_args[1]["auth"] == ("admin", "secret")
 
     def test_client_cert_sends_no_basic_auth(self) -> None:
-        """With a client certificate, requests carry no basic-auth pair."""
+        """With a client certificate, requests carry no basic-auth pair: the
+        certificate is in the TLS context, and the caller's auth kwargs (from
+        ``rest_auth``) are empty."""
         client_patch, mock_client = self._patch_client(
             [self._ok_response({"status": []})]
         )
@@ -1745,20 +1771,21 @@ class TestFetchIndexesFromRestApi:
         with (
             client_patch as client_cls,
             patch(
-                "cb_mcp.utils.operational.index_utils.rest_client_auth",
-                return_value=(tls_context, None),
-            ),
+                "cb_mcp.utils.operational.index_utils.rest_client_tls",
+                return_value=tls_context,
+            ) as tls,
         ):
             fetch_indexes_from_rest_api(
                 "couchbases://host1",
-                None,
-                None,
+                {},
                 client_cert_path="/path/to/client.pem",
                 client_key_path="/path/to/client.key",
             )
 
+        assert tls.call_args.args[0]["client_cert_path"] == "/path/to/client.pem"
         assert client_cls.call_args.kwargs["verify"] is tls_context
-        assert mock_client.get.call_args[1]["auth"] is None
+        assert "auth" not in mock_client.get.call_args[1]
+        assert "headers" not in mock_client.get.call_args[1]
 
     def test_multi_host_failover(self) -> None:
         """If the first host fails, the second one should be tried."""
@@ -1770,8 +1797,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             result = fetch_indexes_from_rest_api(
                 "couchbase://host1,host2",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         assert len(result) == 1
@@ -1790,8 +1816,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch, pytest.raises(RuntimeError, match=r"host1.*host2"):
             fetch_indexes_from_rest_api(
                 "couchbase://host1,host2",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
     def test_unexpected_exception_continues_to_next_host(self) -> None:
@@ -1805,8 +1830,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             result = fetch_indexes_from_rest_api(
                 "couchbase://host1,host2",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         assert result == []
@@ -1826,8 +1850,7 @@ class TestFetchIndexesFromRestApi:
         with client_patch:
             result = fetch_indexes_from_rest_api(
                 "couchbase://host1,host2",
-                "u",
-                "p",
+                {"auth": ("u", "p")},
             )
 
         assert result == []

@@ -124,13 +124,12 @@ class _Server(NamedTuple):
 
 def _load_operational() -> _Server:
     from cb_mcp.servers.operational.spec import SPEC  # noqa: PLC0415
-    from providers.operational import OperationalClusterProvider  # noqa: PLC0415
+    from providers.operational import build_operational_provider  # noqa: PLC0415
 
-    return _Server(
-        SPEC,
-        CLUSTER_CREDENTIALS,
-        lambda settings: OperationalClusterProvider(settings=settings),
-    )
+    # The factory picks the static-credential or JWT provider from the
+    # resolved settings, so the choice is made where the settings are, not
+    # duplicated in every host that builds this server.
+    return _Server(SPEC, CLUSTER_CREDENTIALS, build_operational_provider)
 
 
 def _load_operational_insights() -> _Server:
@@ -184,6 +183,10 @@ def _build_server(
     cli.gating.warn_if_clamped()
     server.credentials.warn_about(params)
     auth = cli.resolve_auth(spec)
+    # Resolved before anything connects: a deployment that configured both
+    # cluster auth modes, or only part of one, fails here rather than on its
+    # first tool call.
+    cluster_jwt = cli.resolve_cluster_auth(oauth_enabled=auth is not None)
     # Resolved from the credentials this run was given, so a tool that only
     # works on one kind of cluster is never registered against the other.
     deployment = resolve_deployment_for(spec, cli.credentials)
@@ -216,7 +219,12 @@ def _build_server(
     except ServingConfigError as e:
         raise click.UsageError(str(e)) from e
     settings = build_settings(
-        cli, gated=gated, oauth_enabled=auth is not None, serving=serving
+        cli,
+        gated=gated,
+        oauth_enabled=auth is not None,
+        cluster_jwt_enabled=cluster_jwt is not None,
+        cluster_jwt_mode=cluster_jwt.mode if cluster_jwt else None,
+        serving=serving,
     )
 
     # CLI-resolved configuration lives on AppContext, not in a module global,

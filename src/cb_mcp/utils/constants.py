@@ -199,3 +199,61 @@ DEFAULT_OAUTH_ALGORITHM = "RS256"
 # configurable: a knob here would let a deployment widen the window in which a
 # not-yet-valid token is accepted. Host clocks are an NTP problem.
 OAUTH_CLOCK_SKEW_LEEWAY_SECONDS = 30
+
+# --- Cluster-side JWT authentication ----------------------------------------
+# These govern the second auth hop: how this server authenticates *to the
+# Couchbase cluster*, as distinct from the OAuth settings above, which govern
+# how MCP clients authenticate to this server.
+
+# Seconds before a cluster token's `exp` at which it is treated as expired and
+# renewed. Covers clock skew between this host and the authorization server
+# plus the round trip of the renewal itself.
+CLUSTER_JWT_REFRESH_SKEW_SECONDS = 60
+
+# Assumed lifetime when an authorization server omits `expires_in`. Short on
+# purpose: an over-long guess would keep a dead token in use, while an early
+# renewal costs one extra token request.
+CLUSTER_JWT_ASSUMED_TTL_SECONDS = 300
+
+# How long to wait on the authorization server's token endpoint.
+CLUSTER_JWT_TOKEN_REQUEST_TIMEOUT_SECONDS = 10
+
+CLUSTER_JWT_GRANT_CLIENT_CREDENTIALS = "client_credentials"
+
+# RFC 8693 token exchange: the incoming MCP token (JWT1) is exchanged for a
+# cluster-audienced token (JWT2) carrying the same subject.
+CLUSTER_JWT_GRANT_TOKEN_EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange"  # noqa: S105 - protocol identifier, not a secret
+CLUSTER_JWT_TOKEN_TYPE_ACCESS_TOKEN = "urn:ietf:params:oauth:token-type:access_token"  # noqa: S105 - protocol identifier, not a secret
+
+# How the cluster token is obtained. Not configured directly: it follows from
+# MCP OAuth. With OAuth on, each caller's token is exchanged (token_exchange,
+# one identity per end user). With OAuth off there is no user token, so the
+# server uses client credentials (one application identity).
+CLUSTER_JWT_MODE_CLIENT_CREDENTIALS = "client_credentials"
+CLUSTER_JWT_MODE_TOKEN_EXCHANGE = "token_exchange"  # noqa: S105 - protocol identifier, not a secret
+
+# Token exchange keeps one cluster connection per user. These bound them.
+# Fixed values for now, deliberately not exposed as settings.
+#
+# A user's connection is closed once it has gone unused this long. Longer than
+# the pauses inside an agent session (a person reading or thinking); a user
+# who returns after it pays one reconnect, about a second.
+CLUSTER_JWT_CONNECTION_IDLE_TIMEOUT_SECONDS = 1800
+# At most this many per-user connections per process. When a new user would
+# exceed it, the least recently used connection is closed. Each connection is
+# a full SDK cluster (sockets to every node, I/O threads, buffers: a few MB),
+# so 100 keeps a process to a few hundred MB, well within a cluster's
+# per-node connection limits.
+CLUSTER_JWT_MAX_CONNECTIONS = 100
+# The cap only evicts a connection unused for at least this long. The provider
+# hands a connection to a tool but is not told when the tool finishes, so a
+# recently used connection may still be serving a query; when every candidate
+# is that recent, the cap is exceeded (with a warning) rather than closing one.
+CLUSTER_JWT_EVICTION_MIN_IDLE_SECONDS = 300
+# Idle connections are looked for at most this often, on an incoming call: no
+# background thread. A new user arriving at the cap is checked immediately.
+CLUSTER_JWT_CONNECTION_SWEEP_INTERVAL_SECONDS = 60
+# Per-user locks are drawn from a fixed pool of this many, by hash, so memory
+# does not grow with every user ever seen. Two users sharing a lock only
+# serialize their token exchange / connection setup, never their queries.
+CLUSTER_JWT_LOCK_STRIPES = 64

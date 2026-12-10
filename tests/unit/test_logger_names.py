@@ -53,6 +53,7 @@ EXPECTED_LOGGER_NAMES = {
     "cb_mcp.audit.middleware": "couchbase.mcp.audit.middleware",
     "cb_mcp.audit.sink": "couchbase.mcp.audit.sink",
     "cb_mcp.auth": "couchbase.mcp.auth",
+    "cb_mcp.cluster_auth": "couchbase.mcp.cluster_auth",
     "cb_mcp.core.app": "couchbase.mcp.core.app",
     "cb_mcp.core.origin_guard": "couchbase.mcp.core.origin_guard",
     "cb_mcp.core.serving": "couchbase.mcp.core.serving",
@@ -60,6 +61,7 @@ EXPECTED_LOGGER_NAMES = {
     "cb_mcp.utils.cli": "couchbase.mcp.utils.cli",
     "cb_mcp.utils.config": "couchbase.mcp.utils.config",
     "cb_mcp.utils.elicitation": "couchbase.mcp.utils.elicitation",
+    "cb_mcp.utils.cluster_auth_retry": "couchbase.mcp.utils.cluster_auth_retry",
     "cb_mcp.utils.environment": "couchbase.mcp.utils.environment",
     "cb_mcp.utils.logging": "couchbase.mcp.utils.logging",
     "cb_mcp.utils.query_limits": "couchbase.mcp.utils.query_limits",
@@ -86,6 +88,7 @@ EXPECTED_LOGGER_NAMES = {
     "cb_mcp.utils.operational.embeddings.providers.cohere": "couchbase.mcp.operational.utils.embeddings.providers.cohere",
     "cb_mcp.utils.operational.embeddings.providers.bedrock": "couchbase.mcp.operational.utils.embeddings.providers.bedrock",
     "providers.operational": "couchbase.mcp.operational.providers.operational",
+    "providers.operational_jwt": "couchbase.mcp.operational.providers.operational_jwt",
     # operational-insights server
     "cb_mcp.servers.operational_insights.cli": "couchbase.mcp.operational-insights.cli",
     "cb_mcp.tools.operational_insights.index": "couchbase.mcp.operational-insights.tools.index",

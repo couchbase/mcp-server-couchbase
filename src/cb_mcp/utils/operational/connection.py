@@ -2,7 +2,11 @@ import logging
 import os
 from datetime import timedelta
 
-from couchbase.auth import CertificateAuthenticator, PasswordAuthenticator
+from couchbase.auth import (
+    CertificateAuthenticator,
+    JwtAuthenticator,
+    PasswordAuthenticator,
+)
 from couchbase.bucket import Bucket
 from couchbase.cluster import Cluster
 from couchbase.diagnostics import ServiceType
@@ -75,6 +79,58 @@ def connect_to_couchbase_cluster(
         return cluster
     except Exception as e:
         logger.error(f"Failed to connect to Couchbase cluster: {e}", exc_info=True)
+        raise
+
+
+def connect_to_couchbase_cluster_with_jwt(
+    connection_string: str,
+    token: str,
+    ca_cert_path: str | None = None,
+) -> Cluster:
+    """Connect to a Couchbase cluster authenticating with a JWT bearer token.
+
+    The cluster resolves identity and RBAC from the token's own claims, so no
+    username is supplied: ``JwtAuthenticator`` uses the OAUTHBEARER SASL
+    mechanism for KV connections and a ``Bearer`` header for the HTTP services.
+
+    Requires Couchbase Server with JWT authentication enabled and configured
+    for the token's issuer, and ``couchbase`` SDK 4.6.0 or later.
+
+    Args:
+        connection_string: Couchbase connection string.
+        token: A cluster-audienced JWT.
+        ca_cert_path: Optional path to the server trust store (CA certificate).
+
+    Returns:
+        A connected ``Cluster``.
+
+    Raises:
+        Exception: Propagated from the SDK if the connection cannot be made.
+    """
+    try:
+        logger.info("Connecting to Couchbase cluster with JWT authentication...")
+        auth = JwtAuthenticator(token)
+        # PasswordAuthenticator takes the trust store as cert_path and forwards
+        # it as trust_store_path; JwtAuthenticator has no such parameter, so it
+        # is passed as the cluster option directly.
+        options = (
+            ClusterOptions(auth, trust_store_path=ca_cert_path)
+            if ca_cert_path
+            else ClusterOptions(auth)
+        )
+        options.apply_profile("wan_development")
+
+        cluster = Cluster(connection_string, options)  # type: ignore
+        cluster.wait_until_ready(
+            timedelta(seconds=5), service_types=[ServiceType.KeyValue]
+        )
+
+        logger.info("Successfully connected to Couchbase cluster with JWT")
+        return cluster
+    except Exception as e:
+        logger.error(
+            f"Failed to connect to Couchbase cluster with JWT: {e}", exc_info=True
+        )
         raise
 
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import couchbase
@@ -573,10 +574,63 @@ class TestOperationalInsightsAsyncQueryResultTimeout:
         cli_logger.warning.assert_not_called()
 
 
+class TestClusterJwtCli:
+    """Cluster-side JWT flags at the command boundary.
+
+    The exclusivity rule is the one that matters here: a deployment that
+    configured both cluster auth modes must be refused at startup rather than
+    silently preferring one, because the choice decides which identity every
+    cluster operation runs as.
+    """
+
+    _BASE: ClassVar[list[str]] = [
+        "--connection-string",
+        "couchbase://example",
+        "--username",
+        "u",
+        "--cluster-jwt-token-url",
+        "https://auth.example.com/oauth/token",
+        "--cluster-jwt-client-id",
+        "mcp-server",
+        "--cluster-jwt-client-secret",
+        "s3cret",
+        "--cluster-jwt-audience",
+        "couchbase-cluster",
+    ]
+
+    def test_combining_with_a_static_password_is_a_usage_error(self):
+        result = CliRunner().invoke(
+            mcp_server.main, [*self._BASE, "--password", "hunter2"]
+        )
+        assert result.exit_code == 2
+        assert "cannot be combined" in result.output
+
+    def test_partial_configuration_is_a_usage_error(self):
+        result = CliRunner().invoke(
+            mcp_server.main,
+            [
+                "--connection-string",
+                "couchbase://example",
+                "--username",
+                "u",
+                "--cluster-jwt-token-url",
+                "https://auth.example.com/oauth/token",
+            ],
+        )
+        assert result.exit_code == 2
+        assert "Incomplete cluster JWT configuration" in result.output
+
+    def test_the_secret_is_not_echoed_in_the_usage_error(self):
+        result = CliRunner().invoke(
+            mcp_server.main, [*self._BASE, "--password", "hunter2"]
+        )
+        assert "s3cret" not in result.output
+
+
 class TestDisableX509StrictOption:
     """``CB_TLS_DISABLE_X509_STRICT`` / ``--disable-x509-strict`` reach settings.
 
-    ``rest_client_auth`` reads ``disable_x509_strict`` from settings, so
+    ``rest_client_tls`` reads ``disable_x509_strict`` from settings, so
     settings is where the value has to land. The unit tests on that function
     pass the boolean directly, which does not cover env-var parsing or the
     forwarding through ``CLUSTER_CREDENTIALS``. Strict checking must stay on
