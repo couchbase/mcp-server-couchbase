@@ -54,8 +54,9 @@ async def test_disabling_a_category_hides_exactly_its_tools(
 ) -> None:
     names, status = await _list_and_status({"CB_MCP_DISABLED_TOOLS": category})
 
+    # May be empty: a category whose tools are all withheld in this deployment
+    # (e.g. self-managed-only tools on Capella) must then change nothing.
     expected_removed = CATEGORIES[category] & baseline_tools
-    assert expected_removed, f"{category} has no tools in this deployment"
     assert not (names & CATEGORIES[category]), (
         f"Tools from {category} still listed: {sorted(names & CATEGORIES[category])}"
     )
