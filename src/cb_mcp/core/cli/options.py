@@ -244,15 +244,16 @@ tool_gating_options = compose(
         "--disabled-tools",
         "disabled_tools",
         envvar="CB_MCP_DISABLED_TOOLS",
-        help="Tools to disable. Accepts comma-separated tool names (e.g., 'tool_1,tool_2') "
-        "or a file path containing one tool name per line.",
+        help="Tools to disable. Accepts comma-separated tool or category names "
+        "(e.g., 'tool_1,document-kv') or a file path containing one name per line. "
+        "A category name disables every tool in that category.",
     ),
     click.option(
         "--confirmation-required-tools",
         "confirmation_required_tools",
         envvar="CB_MCP_CONFIRMATION_REQUIRED_TOOLS",
-        help="Comma-separated tool names that require user confirmation before execution. "
-        "Also accepts a file path containing one tool name per line. "
+        help="Comma-separated tool or category names that require user confirmation "
+        "before execution. Also accepts a file path containing one name per line. "
         "Requires the MCP client to support elicitation.",
     ),
     click.option(

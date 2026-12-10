@@ -89,6 +89,27 @@ TOOL_SET = ToolSet(
         operational_insights_cancel_async_query,
     ),
     write=(operational_insights_create_index,),
+    # Category names accepted by --disabled-tools / --confirmation-required-tools.
+    # Names match the operational server's where the meaning is the same.
+    categories={
+        "cluster-setup-and-health": (get_server_configuration_status,),
+        "data-model-and-schema": (
+            operational_insights_get_databases_in_cluster,
+            operational_insights_get_scopes_in_database,
+            operational_insights_get_collections_in_scope,
+            operational_insights_get_schema_for_collection,
+        ),
+        "query-and-index": (
+            operational_insights_run_query_sync,
+            operational_insights_run_query_async,
+            operational_insights_get_async_query_results,
+            operational_insights_discard_async_query_results,
+            operational_insights_cancel_async_query,
+            operational_insights_explain_query,
+            operational_insights_list_indexes,
+            operational_insights_create_index,
+        ),
+    },
 )
 
 # Derived views, kept for parity with the operational tools package.

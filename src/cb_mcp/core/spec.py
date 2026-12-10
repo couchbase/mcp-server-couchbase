@@ -57,10 +57,44 @@ class ToolSet:
     whose safety depends on their arguments (SQL++, which can carry a mutating
     statement) are read-only for registration purposes and enforce their own
     rules at runtime.
+
+    ``categories`` groups the same tools by what they are *for* (KV, search,
+    query performance, ...), independent of the read/write split. Operators
+    name a category in ``--disabled-tools`` or ``--confirmation-required-tools``
+    to act on every tool in it at once. A category may mix read and write
+    tools; the write tools in it are simply absent under read-only mode.
     """
 
     read_only: tuple[Callable, ...] = ()
     write: tuple[Callable, ...] = ()
+    categories: Mapping[str, tuple[Callable, ...]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        # Checked at import time so a typo in a category fails loudly the
+        # moment the server module loads, not as a silently ignored name.
+        known = self.all_tool_names
+        for category, tools in self.categories.items():
+            unknown = {fn.__name__ for fn in tools} - known
+            if unknown:
+                raise ValueError(
+                    f"Category {category!r} lists tool(s) not in this ToolSet: "
+                    f"{sorted(unknown)}"
+                )
+        # Tools and categories share one input list, so a category named like
+        # a tool would make "disable X" ambiguous.
+        clashes = set(self.categories) & known
+        if clashes:
+            raise ValueError(
+                f"Category name(s) collide with tool names: {sorted(clashes)}"
+            )
+
+    @property
+    def category_tool_names(self) -> dict[str, frozenset[str]]:
+        """Each category name mapped to the names of the tools in it."""
+        return {
+            category: frozenset(fn.__name__ for fn in tools)
+            for category, tools in self.categories.items()
+        }
 
     def tools_for(self, *, read_only_mode: bool) -> list[Callable]:
         """The tools to register under the given mode."""

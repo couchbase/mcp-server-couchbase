@@ -95,7 +95,11 @@ def prepare_tools_for_registration(
     # Parsed against the full loaded set, before deployment filtering, so an
     # operator who disables a tool this deployment would have withheld anyway
     # gets no spurious "unknown tool" warning for naming a real one.
-    disabled_tool_names = parse_tool_names(disabled_tools, loaded_tool_names)
+    # Category names (e.g. "document-kv") expand to the loaded tools in them.
+    categories = spec.tools.category_tool_names
+    disabled_tool_names = parse_tool_names(
+        disabled_tools, loaded_tool_names, categories, setting="CB_MCP_DISABLED_TOOLS"
+    )
 
     if deployment is not None:
         logger.info("Resolved deployment from connection string: %s", deployment.value)
@@ -124,7 +128,10 @@ def prepare_tools_for_registration(
         )
 
     configured_confirmation_tool_names = parse_tool_names(
-        confirmation_required_tools, loaded_tool_names
+        confirmation_required_tools,
+        loaded_tool_names,
+        categories,
+        setting="CB_MCP_CONFIRMATION_REQUIRED_TOOLS",
     )
 
     if configured_confirmation_tool_names:

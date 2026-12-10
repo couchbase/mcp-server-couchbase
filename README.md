@@ -567,6 +567,36 @@ delete_document_by_id
 get_index_advisor_recommendations
 ```
 
+##### Disabling a whole category
+
+Instead of listing every tool, you can name a **category** to disable all the tools in it. Tool and category names can be mixed, in the comma-separated list or in the file:
+
+```bash
+# Give the agent no KV or Search tools, and no get_index_stats
+CB_MCP_DISABLED_TOOLS="document-kv,search,get_index_stats"
+```
+
+Operational server categories:
+
+| Category | Tools |
+| --- | --- |
+| `cluster-setup-and-health` | `get_server_configuration_status`, `test_cluster_connection`, `get_cluster_health_and_services`, `get_client_connectivity_report`, `get_cluster_health_snapshot` 🖥️, `get_cluster_metrics` 🖥️, `get_cluster_tasks` 🖥️, `get_bucket_config` 🖥️, `get_cluster_system_events` 🖥️, `discover_tool_input_values` 🖥️, `get_cluster_query_vitals` 🖥️, `get_index_stats` 🖥️ |
+| `data-model-and-schema` | `get_buckets_in_cluster`, `get_scopes_in_bucket`, `get_collections_in_scope`, `get_scopes_and_collections_in_bucket`, `get_schema_for_collection`, `create_scope` ✏️, `create_collection` ✏️, `delete_scope` ✏️, `delete_collection` ✏️ |
+| `document-kv` | `get_document_by_id`, `lookup_subdocument`, `document_exists_by_id`, `upsert_document_by_id` ✏️, `insert_document_by_id` ✏️, `replace_document_by_id` ✏️, `delete_document_by_id` ✏️, `mutate_subdocument` ✏️, `touch_document_by_id` ✏️, `get_and_touch_document_by_id` ✏️ |
+| `query-and-index` | `run_sql_plus_plus_query`, `explain_sql_plus_plus_query`, `get_index_advisor_recommendations`, `list_indexes`, `run_vector_query`, `create_query_index` ✏️, `create_index` ✏️, `build_index` ✏️, `drop_index` ✏️, `get_active_queries` 🖥️, `delete_active_query` ✏️ 🖥️ |
+| `search` | `list_search_indexes`, `get_search_index_definition`, `run_search`, `run_vector_search`, `upsert_search_index` ✏️, `drop_search_index` ✏️ |
+| `query-performance` | `get_longest_running_queries`, `get_most_frequent_queries`, `get_queries_with_largest_response_sizes`, `get_queries_with_large_result_count`, `get_queries_using_primary_index`, `get_queries_not_using_covering_index`, `get_queries_not_selective` |
+
+Operational Insights server categories:
+
+| Category | Tools |
+| --- | --- |
+| `cluster-setup-and-health` | `get_server_configuration_status` |
+| `data-model-and-schema` | `operational_insights_get_databases_in_cluster`, `operational_insights_get_scopes_in_database`, `operational_insights_get_collections_in_scope`, `operational_insights_get_schema_for_collection` |
+| `query-and-index` | `operational_insights_run_query_sync`, `operational_insights_run_query_async`, `operational_insights_get_async_query_results`, `operational_insights_discard_async_query_results`, `operational_insights_cancel_async_query`, `operational_insights_explain_query`, `operational_insights_list_indexes`, `operational_insights_create_index` ✏️ |
+
+A name that is neither a tool nor a category is ignored with a warning in the startup log that suggests close matches and lists the valid categories. Categories also work in [`CB_MCP_CONFIRMATION_REQUIRED_TOOLS`](#requiring-confirmation-elicitation).
+
 On Capella, the operational server also [disables some admin tools automatically](#tools-disabled-automatically-on-capella).
 
 #### Requiring confirmation (elicitation)
