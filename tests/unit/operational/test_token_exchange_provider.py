@@ -437,3 +437,73 @@ def test_production_defaults() -> None:
     config = provider.get_configuration(MagicMock())
     assert config["cluster_connection_idle_timeout_seconds"] == IDLE
     assert config["cluster_max_connections"] == 100
+
+
+class TestTokenAppliedUnderTheUsersLock:
+    """Regression (PR #389 review): JWT2 was fetched before taking the user's
+    lock, so a call that paused after fetching could apply its older token over
+    a newer one another call had just applied."""
+
+    def test_exchange_happens_while_the_users_lock_is_held(self) -> None:
+        provider, exchanger = _provider({"alice": ["t1"]})
+        held: list[bool] = []
+        real = exchanger.token_for
+
+        def token_for(*args: Any, **kwargs: Any) -> str:
+            held.append(provider._lock_for("alice").locked())
+            return real(*args, **kwargs)
+
+        exchanger.token_for = token_for  # type: ignore[method-assign]
+        with (
+            patch(ACCESS, return_value=_access("alice")),
+            patch(CONNECT, return_value=MagicMock()),
+        ):
+            provider.get_cluster(MagicMock())
+            provider.get_cluster(MagicMock())
+
+        assert held == [True, True]
+
+    def test_a_paused_call_cannot_apply_an_older_token(self) -> None:
+        import threading  # noqa: PLC0415
+
+        provider, _ = _provider({"alice": ["t1"]})
+        cluster = MagicMock()
+        old, new = "t2-old", "t3-new"
+        tokens = iter(["t1", old, new])
+        inside = threading.Event()
+        release = threading.Event()
+
+        def token_for(*_: Any, **__: Any) -> str:
+            token = next(tokens)
+            if token is old:  # call A fetched, then stalls
+                inside.set()
+                release.wait(5)
+            return token
+
+        provider._exchanger.token_for = token_for  # type: ignore[method-assign]
+        applied: list[str] = []
+        cluster.set_authenticator.side_effect = applied.append
+
+        with (
+            patch(ACCESS, return_value=_access("alice")),
+            patch(CONNECT, return_value=cluster),
+            patch(
+                "providers.operational_jwt.JwtAuthenticator",
+                side_effect=lambda t: t,
+            ),
+        ):
+            provider.get_cluster(MagicMock())  # opens with t1
+            a = threading.Thread(target=provider.get_cluster, args=(MagicMock(),))
+            a.start()
+            assert inside.wait(5)
+            b = threading.Thread(target=provider.get_cluster, args=(MagicMock(),))
+            b.start()
+            b.join(0.2)
+            assert b.is_alive(), "B must wait for A's lock, not race ahead"
+            release.set()
+            a.join(5)
+            b.join(5)
+
+        # A applies its token, then B applies the newer one: newest wins.
+        assert applied == [old, new]
+        assert provider._clusters["alice"].applied_token is new

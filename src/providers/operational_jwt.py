@@ -189,11 +189,18 @@ class TokenExchangeOperationalClusterProvider:
         self._last_sweep = 0.0
 
     def get_cluster(self, ctx: Context) -> Cluster:
-        """Return the caller's cluster, connecting or re-authenticating as needed."""
-        subject, token = self._cluster_token()
+        """Return the caller's cluster, connecting or re-authenticating as needed.
+
+        JWT2 is fetched while holding the user's lock, and applied under the
+        same lock. Fetching it first would let a call that paused after
+        fetching apply its older token over a newer one another call had just
+        applied.
+        """
+        access, subject = self._caller()
         now = time.time()
         self._sweep(now, caller=subject)
         with self._lock_for(subject):
+            token = self._jwt2(access, subject)
             entry = self._clusters.get(subject)
             if entry is None:
                 cluster = connect_to_couchbase_cluster_with_jwt(
@@ -218,7 +225,8 @@ class TokenExchangeOperationalClusterProvider:
 
     def rest_auth(self) -> dict[str, Any]:
         """httpx keyword arguments for a direct REST call, as the calling user."""
-        subject, token = self._cluster_token()
+        access, subject = self._caller()
+        token = self._jwt2(access, subject)
         with self._guard:
             entry = self._clusters.get(subject)
             if entry is not None:
@@ -316,8 +324,11 @@ class TokenExchangeOperationalClusterProvider:
             int(now - seen_last_used),
         )
 
-    def _cluster_token(self) -> tuple[str, str]:
-        """``(subject, JWT2)`` for the user behind the current request."""
+    def _caller(self) -> tuple[Any, str]:
+        """``(access token, subject)`` for the user behind the current request.
+
+        Reads the validated JWT1 only; no network call.
+        """
         access = get_access_token()
         if access is None:
             raise ClusterTokenError(
@@ -330,10 +341,13 @@ class TokenExchangeOperationalClusterProvider:
                 "The caller's OAuth access token has no 'sub' claim, so there is "
                 "no user identity to exchange for a cluster token."
             )
-        token = self._exchanger.token_for(
+        return access, subject
+
+    def _jwt2(self, access: Any, subject: str) -> str:
+        """The caller's JWT2, from the exchanger's cache or a new exchange."""
+        return self._exchanger.token_for(
             access.token, subject, subject_expires_at=access.expires_at
         )
-        return subject, token
 
     def on_cluster_auth_rejected(self) -> bool:
         """The cluster refused the caller's JWT2: drop it so the next call
