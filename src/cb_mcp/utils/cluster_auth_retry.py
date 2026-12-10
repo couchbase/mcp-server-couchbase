@@ -12,6 +12,13 @@ because the cluster *rejected the credential*, it tells the active provider
 to discard its cached token and runs the call once more, which makes the
 provider fetch a fresh one. A second rejection propagates unchanged.
 
+A failure counts whether the tool raised it or reported it as data: many
+tools catch the error and return ``tool_error(...)``. Those exceptions are
+captured as they are passed to ``tool_error`` (see
+``cb_mcp.utils.responses.capture_tool_failures``), so a rejection is
+recognised either way. On a retry after a reported failure, the second
+call's result (success or failure envelope) is what the caller gets.
+
 Retrying is safe because an authentication rejection means the cluster
 refused the request before acting on it: no partial write can be repeated.
 Authorization failures — a valid identity lacking a role (HTTP 403, SQL++
@@ -33,7 +40,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 import httpx
@@ -41,6 +48,7 @@ from fastmcp import Context
 
 from .constants import LOGGER_NAMESPACE
 from .context import get_cluster_provider
+from .responses import capture_tool_failures
 
 logger = logging.getLogger(f"{LOGGER_NAMESPACE}.utils.cluster_auth_retry")
 
@@ -130,26 +138,45 @@ def wrap_with_cluster_auth_retry(func: Callable[..., Any]) -> Callable[..., Any]
 
         @functools.wraps(func)
         async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-            try:
-                return await func(*args, **kwargs)
-            except Exception as exc:
-                if not is_cluster_auth_rejection(exc):
-                    raise
-                if not _discard_rejected_credential(_find_ctx(args, kwargs), name):
-                    raise
+            with capture_tool_failures() as reported:
+                try:
+                    result = await func(*args, **kwargs)
+                except Exception as exc:
+                    if not _should_retry(exc, (), args, kwargs, name):
+                        raise
+                else:
+                    if not _should_retry(None, reported, args, kwargs, name):
+                        return result
             return await func(*args, **kwargs)
 
         return async_wrapper
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        try:
-            return func(*args, **kwargs)
-        except Exception as exc:
-            if not is_cluster_auth_rejection(exc):
-                raise
-            if not _discard_rejected_credential(_find_ctx(args, kwargs), name):
-                raise
+        with capture_tool_failures() as reported:
+            try:
+                result = func(*args, **kwargs)
+            except Exception as exc:
+                if not _should_retry(exc, (), args, kwargs, name):
+                    raise
+            else:
+                if not _should_retry(None, reported, args, kwargs, name):
+                    return result
         return func(*args, **kwargs)
 
     return wrapper
+
+
+def _should_retry(
+    raised: BaseException | None,
+    reported: Iterable[BaseException],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    tool_name: str,
+) -> bool:
+    """True when the call failed on a rejected credential and the provider
+    discarded it, so one more attempt will use a fresh one."""
+    failures = [raised] if raised is not None else list(reported)
+    if not any(is_cluster_auth_rejection(f) for f in failures):
+        return False
+    return _discard_rejected_credential(_find_ctx(args, kwargs), tool_name)

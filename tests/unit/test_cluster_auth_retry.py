@@ -264,3 +264,135 @@ class TestProviderHooks:
         with patch("providers.operational_jwt.get_access_token", return_value=None):
             assert provider.on_cluster_auth_rejected() is False
         exchanger.invalidate.assert_not_called()
+
+
+# --- failures reported as data (tool_error) ---------------------------------
+
+
+class TestReportedFailures:
+    """Regression (PR #389 review): many tools catch the SDK error and return
+    ``tool_error(...)`` instead of raising, so the wrapper never saw the
+    rejection, never discarded the token and never retried."""
+
+    @staticmethod
+    def _reporting_tool(outcomes: list[object]):
+        from cb_mcp.utils.responses import tool_error, tool_success  # noqa: PLC0415
+
+        calls: list[int] = []
+
+        def tool(ctx: Context) -> dict:
+            calls.append(1)
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, tuple):  # (message, cause) as kv.py does
+                return tool_error(outcome[0], cause=outcome[1])
+            if isinstance(outcome, Exception):
+                return tool_error(outcome)
+            return tool_success(value=outcome)
+
+        return tool, calls
+
+    def test_reported_rejection_is_retried(self) -> None:
+        provider = _Provider()
+        tool, calls = self._reporting_tool([AuthenticationException("stale"), "ok"])
+        result = wrap_with_cluster_auth_retry(tool)(_ctx(provider))
+        assert result == {"success": True, "value": "ok"}
+        assert len(calls) == 2
+        assert provider.discards == 1
+
+    def test_message_with_cause_is_recognised(self) -> None:
+        provider = _Provider()
+        tool, calls = self._reporting_tool(
+            [("AuthenticationException: stale", AuthenticationException()), "ok"]
+        )
+        assert wrap_with_cluster_auth_retry(tool)(_ctx(provider))["success"]
+        assert len(calls) == 2
+
+    def test_reported_rest_401_is_retried(self) -> None:
+        provider = _Provider()
+        tool, calls = self._reporting_tool([_wrapped_by_tool(_http_error(401)), "ok"])
+        assert wrap_with_cluster_auth_retry(tool)(_ctx(provider))["success"]
+        assert len(calls) == 2
+
+    def test_reported_authorization_failure_is_not_retried(self) -> None:
+        provider = _Provider()
+        tool, calls = self._reporting_tool([InternalServerFailureException(13014)])
+        result = wrap_with_cluster_auth_retry(tool)(_ctx(provider))
+        assert result["success"] is False
+        assert len(calls) == 1
+        assert provider.discards == 0
+
+    def test_second_reported_rejection_is_returned(self) -> None:
+        provider = _Provider()
+        tool, calls = self._reporting_tool(
+            [AuthenticationException("1"), AuthenticationException("2")]
+        )
+        result = wrap_with_cluster_auth_retry(tool)(_ctx(provider))
+        assert result["success"] is False
+        assert "2" in result["error"]
+        assert len(calls) == 2
+        assert provider.discards == 1
+
+    def test_provider_declining_returns_the_failure(self) -> None:
+        provider = _Provider(discard=False)
+        tool, calls = self._reporting_tool([AuthenticationException("x")])
+        assert wrap_with_cluster_auth_retry(tool)(_ctx(provider))["success"] is False
+        assert len(calls) == 1
+
+    def test_async_reported_rejection_is_retried(self) -> None:
+        from cb_mcp.utils.responses import tool_error  # noqa: PLC0415
+
+        provider = _Provider()
+        outcomes: list[object] = [AuthenticationException("stale"), "ok"]
+
+        async def tool(ctx: Context) -> object:
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                return tool_error(outcome)
+            return outcome
+
+        assert asyncio.run(wrap_with_cluster_auth_retry(tool)(_ctx(provider))) == "ok"
+        assert provider.discards == 1
+
+    def test_tool_error_outside_a_wrapped_call_is_unaffected(self) -> None:
+        from cb_mcp.utils.responses import tool_error  # noqa: PLC0415
+
+        assert tool_error(AuthenticationException("x"), code="c") == {
+            "success": False,
+            "error": "x",
+            "code": "c",
+        }
+
+    def test_cause_is_not_added_to_the_envelope(self) -> None:
+        from cb_mcp.utils.responses import tool_error  # noqa: PLC0415
+
+        assert "cause" not in tool_error("msg", cause=AuthenticationException())
+
+
+class TestRealKvToolReportsRejection:
+    """End to end through a real KV tool: its except clause returns
+    ``tool_error(kv_error_message(e), cause=e)``, and the wrapper retries."""
+
+    def test_document_exists_rejection_is_retried(self) -> None:
+        from couchbase.exceptions import (  # noqa: PLC0415
+            AuthenticationException as SdkAuthenticationException,
+        )
+
+        from cb_mcp.tools.operational import kv  # noqa: PLC0415
+
+        provider = _Provider()
+        bucket = MagicMock()
+        collection = bucket.scope.return_value.collection.return_value
+        collection.exists.side_effect = [
+            SdkAuthenticationException(),
+            MagicMock(exists=False),
+        ]
+        with (
+            patch.object(kv, "get_cluster_connection", return_value=MagicMock()),
+            patch.object(kv, "connect_to_bucket", return_value=bucket),
+        ):
+            out = wrap_with_cluster_auth_retry(kv.document_exists_by_id)(
+                _ctx(provider), "b", "s", "c", "doc"
+            )
+        assert out == {"exists": False}
+        assert collection.exists.call_count == 2
+        assert provider.discards == 1

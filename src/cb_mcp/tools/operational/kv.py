@@ -315,7 +315,7 @@ def document_exists_by_id(
         logger.error(
             f"Error checking document existence in {keyspace}: {e}", exc_info=True
         )
-        return tool_error(kv_error_message(e))
+        return tool_error(kv_error_message(e), cause=e)
 
 
 def touch_document_by_id(
@@ -369,10 +369,10 @@ def touch_document_by_id(
         return response
     except DocumentNotFoundException as e:
         logger.warning(f"Document not found in {keyspace}: {e}")
-        return tool_error(kv_error_message(e))
+        return tool_error(kv_error_message(e), cause=e)
     except Exception as e:
         logger.error(f"Error touching document in {keyspace}: {e}", exc_info=True)
-        return tool_error(kv_error_message(e))
+        return tool_error(kv_error_message(e), cause=e)
 
 
 def get_and_touch_document_by_id(
@@ -421,12 +421,12 @@ def get_and_touch_document_by_id(
         return response
     except DocumentNotFoundException as e:
         logger.warning(f"Document not found in {keyspace}: {e}")
-        return tool_error(kv_error_message(e))
+        return tool_error(kv_error_message(e), cause=e)
     except Exception as e:
         logger.error(
             f"Error getting and touching document in {keyspace}: {e}", exc_info=True
         )
-        return tool_error(kv_error_message(e))
+        return tool_error(kv_error_message(e), cause=e)
 
 
 def insert_document_by_id(
