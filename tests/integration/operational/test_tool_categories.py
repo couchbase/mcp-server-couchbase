@@ -22,6 +22,8 @@ from conftest import create_mcp_session, ensure_list, extract_payload
 
 from cb_mcp.tools.operational import TOOL_SET
 
+from ._deployment import expected_on_target
+
 CATEGORIES = TOOL_SET.category_tool_names
 STATUS_TOOL = "get_server_configuration_status"
 
@@ -52,11 +54,15 @@ def baseline_tools() -> set[str]:
 async def test_disabling_a_category_hides_exactly_its_tools(
     category: str, baseline_tools: set[str]
 ) -> None:
-    names, status = await _list_and_status({"CB_MCP_DISABLED_TOOLS": category})
+    # On Capella the self-managed-only tools are never registered, so only the
+    # category's tools that load on this deployment can be removed.
+    on_target = expected_on_target(CATEGORIES[category])
+    if not on_target:
+        pytest.skip(f"{category} has no tools on this deployment")
 
-    # May be empty: a category whose tools are all withheld in this deployment
-    # (e.g. self-managed-only tools on Capella) must then change nothing.
+    names, status = await _list_and_status({"CB_MCP_DISABLED_TOOLS": category})
     expected_removed = CATEGORIES[category] & baseline_tools
+    assert expected_removed == on_target
     assert not (names & CATEGORIES[category]), (
         f"Tools from {category} still listed: {sorted(names & CATEGORIES[category])}"
     )
