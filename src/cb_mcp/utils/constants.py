@@ -253,3 +253,7 @@ CLUSTER_JWT_EVICTION_MIN_IDLE_SECONDS = 300
 # Idle connections are looked for at most this often, on an incoming call: no
 # background thread. A new user arriving at the cap is checked immediately.
 CLUSTER_JWT_CONNECTION_SWEEP_INTERVAL_SECONDS = 60
+# Per-user locks are drawn from a fixed pool of this many, by hash, so memory
+# does not grow with every user ever seen. Two users sharing a lock only
+# serialize their token exchange / connection setup, never their queries.
+CLUSTER_JWT_LOCK_STRIPES = 64

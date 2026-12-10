@@ -24,6 +24,7 @@ from fastmcp.server.dependencies import get_access_token
 from cb_mcp.cluster_auth import (
     ClusterTokenError,
     ClusterTokenSource,
+    LockStripes,
     TokenExchangeSource,
 )
 from cb_mcp.servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
@@ -191,7 +192,7 @@ class TokenExchangeOperationalClusterProvider:
         self._settings = settings
         self._exchanger = exchanger
         self._clusters: dict[_ConnKey, _UserCluster] = {}
-        self._subject_locks: dict[_ConnKey, threading.Lock] = {}
+        self._locks = LockStripes()
         self._guard = threading.Lock()
         self._idle_timeout = idle_timeout
         self._max_connections = max_connections
@@ -370,11 +371,7 @@ class TokenExchangeOperationalClusterProvider:
         return True
 
     def _lock_for(self, key: _ConnKey) -> threading.Lock:
-        with self._guard:
-            lock = self._subject_locks.get(key)
-            if lock is None:
-                lock = self._subject_locks[key] = threading.Lock()
-            return lock
+        return self._locks(key)
 
     def close(self) -> None:
         """Close every user's cluster connection and the exchange client."""

@@ -359,3 +359,24 @@ class TestCacheIsBoundToTheJwt1:
         source, _ = _source([_ok("jwt2")])
         source.token_for(JWT1_ALICE, "alice")
         assert JWT1_ALICE not in repr(source._cache)
+
+
+class TestLocksDoNotGrowWithUsers:
+    """Regression (PR #389 review): a lock was added per subject and never
+    removed, so memory grew with every user the process ever saw."""
+
+    def test_lock_pool_is_fixed_size(self) -> None:
+        from cb_mcp.cluster_auth import LockStripes  # noqa: PLC0415
+        from cb_mcp.utils.constants import CLUSTER_JWT_LOCK_STRIPES  # noqa: PLC0415
+
+        source, _ = _source([_response({}, status=400)] * 500)
+        for i in range(500):
+            with pytest.raises(ClusterTokenError):
+                source.token_for(f"jwt1-{i}", f"user-{i}")
+        assert isinstance(source._locks, LockStripes)
+        assert len(source._locks) == CLUSTER_JWT_LOCK_STRIPES
+        assert not hasattr(source, "_subject_locks")
+
+    def test_same_key_same_lock(self) -> None:
+        source, _ = _source([])
+        assert source._lock_for("alice") is source._lock_for("alice")

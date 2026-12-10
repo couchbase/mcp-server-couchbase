@@ -37,6 +37,7 @@ import hashlib
 import logging
 import threading
 import time
+from collections.abc import Hashable
 from dataclasses import dataclass
 from typing import Any
 
@@ -46,6 +47,7 @@ from .utils.constants import (
     CLUSTER_JWT_ASSUMED_TTL_SECONDS,
     CLUSTER_JWT_GRANT_CLIENT_CREDENTIALS,
     CLUSTER_JWT_GRANT_TOKEN_EXCHANGE,
+    CLUSTER_JWT_LOCK_STRIPES,
     CLUSTER_JWT_MODE_CLIENT_CREDENTIALS,
     CLUSTER_JWT_MODE_TOKEN_EXCHANGE,
     CLUSTER_JWT_REFRESH_SKEW_SECONDS,
@@ -269,6 +271,25 @@ def _parse_token_response(response: httpx.Response) -> tuple[str, float]:
     return token, _lifetime_seconds(body.get("expires_in"))
 
 
+class LockStripes:
+    """A fixed pool of locks, one chosen per key by hash.
+
+    Gives per-key mutual exclusion without a lock per key: a registry of one
+    lock per user grows for the life of the process, and entries cannot be
+    deleted safely while other callers may hold or wait on them. Distinct keys
+    can share a lock, which only makes them wait for each other.
+    """
+
+    def __init__(self, size: int = CLUSTER_JWT_LOCK_STRIPES) -> None:
+        self._locks = tuple(threading.Lock() for _ in range(size))
+
+    def __call__(self, key: Hashable) -> threading.Lock:
+        return self._locks[hash(key) % len(self._locks)]
+
+    def __len__(self) -> int:
+        return len(self._locks)
+
+
 @dataclass
 class _ExchangedToken:
     token: str
@@ -308,9 +329,9 @@ class TokenExchangeSource:
         )
         self._owns_client = http_client is None
         self._cache: dict[tuple[str, str], _ExchangedToken] = {}
-        # One lock per subject, so one user's slow exchange does not block
-        # every other user's tool call. _guard protects the two dicts.
-        self._subject_locks: dict[str, threading.Lock] = {}
+        # A lock per subject (from a fixed pool), so one user's slow exchange
+        # does not block every other user's tool call. _guard protects _cache.
+        self._locks = LockStripes()
         self._guard = threading.Lock()
 
     @property
@@ -365,11 +386,7 @@ class TokenExchangeSource:
             self._client.close()
 
     def _lock_for(self, subject: str) -> threading.Lock:
-        with self._guard:
-            lock = self._subject_locks.get(subject)
-            if lock is None:
-                lock = self._subject_locks[subject] = threading.Lock()
-            return lock
+        return self._locks(subject)
 
     def _exchange(
         self,

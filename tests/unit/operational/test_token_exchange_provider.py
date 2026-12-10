@@ -600,3 +600,16 @@ class TestConnectionsPerAuthorizationContext:
         from providers.operational_jwt import _connection_key  # noqa: PLC0415
 
         assert _connection_key(access, "alice") == ("alice", "c", ("a", "b"))
+
+
+def test_provider_lock_pool_is_fixed_size() -> None:
+    """Regression (PR #389 review): connection locks survived eviction and
+    grew with every user; they now come from a fixed pool."""
+    from cb_mcp.cluster_auth import LockStripes  # noqa: PLC0415
+
+    provider, clusters = _bounded([f"u{i}" for i in range(300)], idle_timeout=1)
+    for i in range(300):
+        _call_as(provider, clusters, f"u{i}")
+    assert isinstance(provider._locks, LockStripes)
+    assert not hasattr(provider, "_subject_locks")
+    assert provider._lock_for(_key("u1")) is provider._lock_for(_key("u1"))
