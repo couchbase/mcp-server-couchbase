@@ -571,3 +571,58 @@ class TestOperationalInsightsAsyncQueryResultTimeout:
         with patch("cb_mcp.servers.operational_insights.cli.logger") as cli_logger:
             self._settings([], env={self.ENV_VAR: " 45 "})
         cli_logger.warning.assert_not_called()
+
+
+class TestDisableX509StrictOption:
+    """``CB_TLS_DISABLE_X509_STRICT`` / ``--disable-x509-strict`` reach settings.
+
+    ``rest_client_auth`` reads ``disable_x509_strict`` from settings, so
+    settings is where the value has to land. The unit tests on that function
+    pass the boolean directly, which does not cover env-var parsing or the
+    forwarding through ``CLUSTER_CREDENTIALS``. Strict checking must stay on
+    unless the operator explicitly turns it off.
+    """
+
+    ENV_VAR = "CB_TLS_DISABLE_X509_STRICT"
+    KEY = "disable_x509_strict"
+
+    def _settings(self, args: list[str], env: dict[str, str] | None = None) -> dict:
+        # CliRunner overlays env on the process environment, so a key left out
+        # is still inherited; None is what unsets it for the invocation.
+        lifespan_fn, fake_mcp = _capture_lifespan(
+            args, env={self.ENV_VAR: None, **(env or {})}
+        )
+        captured: dict = {}
+
+        async def drive() -> None:
+            async with lifespan_fn(fake_mcp) as app_context:
+                captured.update(app_context.settings)
+
+        asyncio.run(drive())
+        return captured
+
+    def test_strict_checking_stays_on_when_unset(self):
+        assert self._settings([])[self.KEY] is False
+
+    def test_flag_turns_strict_checking_off(self):
+        assert self._settings(["--disable-x509-strict"])[self.KEY] is True
+
+    @pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False)])
+    def test_env_var_is_honoured(self, value, expected):
+        assert self._settings([], env={self.ENV_VAR: value})[self.KEY] is expected
+
+    def test_flag_overrides_env_var(self):
+        settings = self._settings(
+            ["--disable-x509-strict"], env={self.ENV_VAR: "false"}
+        )
+        assert settings[self.KEY] is True
+
+    def test_invalid_env_value_names_the_env_var(self):
+        """A bad value from the environment must name the variable it came
+        from, not only the CLI flag the operator never passed (DA-2577)."""
+        result = CliRunner().invoke(
+            mcp_server.main, [], env={self.ENV_VAR: "maybe"}, catch_exceptions=False
+        )
+        assert result.exit_code == 2
+        assert self.ENV_VAR in result.output
+        assert "'maybe' is not a valid boolean" in result.output

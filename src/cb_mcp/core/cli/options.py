@@ -17,6 +17,7 @@ from collections.abc import Callable
 import click
 
 from ...utils.cli import (
+    EnvAwareBool,
     validate_allowed_hosts,
     validate_allowed_origins,
     validate_log_level,
@@ -89,6 +90,15 @@ credential_options = compose(
         help="Path to the server trust store (CA certificate) file. The certificate at this path is used to verify the server certificate during the authentication process.",
     ),
     click.option(
+        "--disable-x509-strict",
+        "disable_x509_strict",
+        envvar="CB_TLS_DISABLE_X509_STRICT",
+        type=EnvAwareBool(),
+        is_flag=True,
+        default=False,
+        help="Turn off only the strict X.509 (RFC 5280) check of the server certificate chain on the REST calls; the chain and host name are still verified. Strict checking is on by default. A private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later; the recommended fix is to reissue the CA. WARNING: setting this is NOT advisable and is entirely at your own risk, as it weakens TLS protection against forged certificates and man-in-the-middle attacks.",
+    ),
+    click.option(
         "--client-cert-path",
         "client_cert_path",
         envvar="CB_CLIENT_CERT_PATH",
@@ -98,7 +108,8 @@ credential_options = compose(
         "--client-key-path",
         "client_key_path",
         envvar="CB_CLIENT_KEY_PATH",
-        help="Path to the client certificate key file used for mTLS authentication.",
+        help="Path to the client certificate key file used for mTLS authentication. "
+        "Must be an unencrypted key: passphrase-protected keys are not supported.",
     ),
 )
 """Couchbase cluster credentials and TLS material. Per-server: a server backed by a different service should define its own rather than reuse these."""
@@ -204,11 +215,15 @@ def transport_options(*, default_port: int) -> Callable:
             "mcp.example.com) the server may be reached by over http or sse; a "
             "'*' matches any text. Enforced by FastMCP's Host guard: a request "
             "whose Host header is not listed gets 421, whatever the bind "
-            "address. 127.0.0.1, localhost, ::1 and the bound address are "
-            "always allowed, and the port is ignored. It does not "
-            "restrict Origin; use --allowed-origins for that. Unset, empty or a lone '*' adds no restriction "
-            "(on a loopback bind, Host is still limited to loopback names). "
-            "Ignored with --transport=stdio. This is DNS-rebinding "
+            "address. 127.0.0.1, localhost and ::1 are always allowed, and so "
+            "is the local address the request arrived on (on a 0.0.0.0 bind, "
+            "every address the server is reached on, so a request by IP "
+            "gets through even if the IP is not listed); the port is ignored. "
+            "It does not restrict Origin; use --allowed-origins for that. "
+            "Unset, empty or a lone '*' adds no restriction: Host is not "
+            "checked, even on a loopback bind, unless --allowed-origins lists "
+            "origins (then, on a loopback bind, Host is limited to loopback "
+            "names). Ignored with --transport=stdio. This is DNS-rebinding "
             "protection, not authentication.",
         ),
         # Deliberately hidden and undocumented: an internal tuning knob, not

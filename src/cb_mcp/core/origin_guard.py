@@ -31,7 +31,9 @@ What FastMCP's guard does with the list (``host_origin_protection="auto"``):
 
 With a **host** list, ``Host`` is checked on every request whatever the bind
 address: a name that is not listed gets ``421``. ``127.0.0.1``, ``localhost``,
-``::1`` and the address the server is bound to are always admitted, and the port
+``::1`` and the local address the request arrived on are always admitted (FastMCP
+takes it from the socket, so on a ``0.0.0.0`` bind that is whichever local IP the
+client connected to, and a request by an unlisted IP gets through), and the port
 in ``Host`` is ignored. Unlike an ``Origin``, a ``Host`` is always present, so
 this also covers clients that send no ``Origin``. FastMCP turns the ``Origin``
 check on with a host list, so with no origin list we pass ``*`` to keep it
@@ -471,7 +473,7 @@ def origin_guard_kwargs(
     if hosts:
         logger.info(
             "Host allow-list active; requests whose Host header matches none of "
-            "these (or a loopback name or the bound address) are rejected: %s",
+            "these (or a loopback name or the address it arrived on) are rejected: %s",
             ", ".join(hosts),
         )
         kwargs["allowed_hosts"] = list(hosts)
