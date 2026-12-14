@@ -101,10 +101,10 @@ class TestSelecting:
     @pytest.mark.asyncio
     async def test_selecting_a_set_records_it(self, state: _SessionState) -> None:
         tool = make_select_tool_sets(SPEC)
-        result = await tool(_ctx(state, "s1"), ["kv"])
+        result = await tool(_ctx(state, "s1"), ["document-kv"])
         assert result["success"] is True
-        assert result["selected_tool_sets"] == ["kv"]
-        assert selected(state, "s1") == frozenset({"kv"})
+        assert result["selected_tool_sets"] == ["document-kv"]
+        assert selected(state, "s1") == frozenset({"document-kv"})
 
     @pytest.mark.asyncio
     async def test_the_client_is_told_the_list_changed(
@@ -113,7 +113,7 @@ class TestSelecting:
         """The standard mechanism. Without the notification the client keeps
         showing a list the server no longer serves."""
         ctx = _ctx(state, "s1")
-        await make_select_tool_sets(SPEC)(ctx, ["kv"])
+        await make_select_tool_sets(SPEC)(ctx, ["document-kv"])
         ctx.session.send_tool_list_changed.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -126,16 +126,16 @@ class TestSelecting:
         ctx.session.send_tool_list_changed = AsyncMock(
             side_effect=RuntimeError("no notifications here")
         )
-        result = await make_select_tool_sets(SPEC)(ctx, ["kv"])
+        result = await make_select_tool_sets(SPEC)(ctx, ["document-kv"])
         assert result["success"] is True
-        assert selected(state, "s1") == frozenset({"kv"})
+        assert selected(state, "s1") == frozenset({"document-kv"})
 
     @pytest.mark.asyncio
     async def test_an_empty_list_clears_the_selection(
         self, state: _SessionState
     ) -> None:
         tool = make_select_tool_sets(SPEC)
-        await tool(_ctx(state, "s1"), ["kv"])
+        await tool(_ctx(state, "s1"), ["document-kv"])
         result = await tool(_ctx(state, "s1"), [])
         assert result["success"] is True
         assert selected(state, "s1") is None
@@ -148,7 +148,7 @@ class TestSelecting:
             session_id=None,
             session=SimpleNamespace(send_tool_list_changed=AsyncMock()),
         )
-        result = await make_select_tool_sets(SPEC)(ctx, ["kv"])
+        result = await make_select_tool_sets(SPEC)(ctx, ["document-kv"])
         assert result["success"] is False
         assert "no session" in result["error"]
         assert not state.data
@@ -159,7 +159,7 @@ class TestSelecting:
         self, state: _SessionState
     ) -> None:
         result = await make_select_tool_sets(SPEC)(
-            _ctx(state, "s1"), ["kv", "nonsense"]
+            _ctx(state, "s1"), ["document-kv", "nonsense"]
         )
         assert result["success"] is False
         assert "nonsense" in result["error"]
@@ -168,9 +168,9 @@ class TestSelecting:
     @pytest.mark.asyncio
     async def test_a_refused_call_changes_nothing(self, state: _SessionState) -> None:
         tool = make_select_tool_sets(SPEC)
-        await tool(_ctx(state, "s1"), ["kv"])
+        await tool(_ctx(state, "s1"), ["document-kv"])
         await tool(_ctx(state, "s1"), ["nonsense"])
-        assert selected(state, "s1") == frozenset({"kv"})
+        assert selected(state, "s1") == frozenset({"document-kv"})
 
 
 class TestSelectionOnlyNarrows:
@@ -187,10 +187,10 @@ class TestSelectionOnlyNarrows:
         # than inside a tool set, so the list reaching the middleware contains
         # it. Handing in only the spec's names would ask the middleware to
         # produce a tool nobody offered it, which it cannot and must not do.
-        await make_select_tool_sets(SPEC)(_ctx(state, "s1"), ["kv"])
+        await make_select_tool_sets(SPEC)(_ctx(state, "s1"), ["document-kv"])
         names = [*sorted(SPEC.tools.all_tool_names), SELECTION_TOOL_NAME]
         offered = set(await _offered(SPEC, names, "s1", state))
-        assert offered == set(SPEC.tool_sets["kv"]) | {SELECTION_TOOL_NAME}
+        assert offered == set(SPEC.tool_sets["document-kv"]) | {SELECTION_TOOL_NAME}
 
     @pytest.mark.asyncio
     async def test_it_can_never_add_a_tool_the_caller_was_not_offered(
@@ -198,8 +198,10 @@ class TestSelectionOnlyNarrows:
     ) -> None:
         """The whole invariant in one assertion. The middleware filters what it
         was handed; whatever authorization already removed stays removed."""
-        already_narrowed = sorted(SPEC.tool_sets["kv"])[:2]
-        await make_select_tool_sets(SPEC)(_ctx(state, "s1"), ["kv", "query", "indexes"])
+        already_narrowed = sorted(SPEC.tool_sets["document-kv"])[:2]
+        await make_select_tool_sets(SPEC)(
+            _ctx(state, "s1"), ["document-kv", "query-and-index", "search"]
+        )
         offered = await _offered(SPEC, already_narrowed, "s1", state)
         assert set(offered) <= set(already_narrowed)
 
@@ -209,7 +211,7 @@ class TestSelectionOnlyNarrows:
     ) -> None:
         """An agent that selected a set and then could not see this tool would
         have no way to widen again. A one-way door is a trap, not a control."""
-        await make_select_tool_sets(SPEC)(_ctx(state, "s1"), ["query"])
+        await make_select_tool_sets(SPEC)(_ctx(state, "s1"), ["query-and-index"])
         names = [*sorted(SPEC.tools.all_tool_names), SELECTION_TOOL_NAME]
         assert SELECTION_TOOL_NAME in await _offered(SPEC, names, "s1", state)
 
@@ -217,7 +219,7 @@ class TestSelectionOnlyNarrows:
     async def test_selections_do_not_leak_between_sessions(
         self, state: _SessionState
     ) -> None:
-        await make_select_tool_sets(SPEC)(_ctx(state, "s1"), ["kv"])
+        await make_select_tool_sets(SPEC)(_ctx(state, "s1"), ["document-kv"])
         names = sorted(SPEC.tools.all_tool_names)
         assert await _offered(SPEC, names, "s2", state) == names
 
@@ -297,20 +299,20 @@ class TestSelectionIsHeldPerSessionByFastMCP:
         everything = {t.name for t in await _list(mcp)}
 
         async with Client(mcp) as first, Client(mcp) as second:
-            await first.call_tool("select_tool_sets", {"tool_sets": ["kv"]})
+            await first.call_tool("select_tool_sets", {"tool_sets": ["document-kv"]})
             narrowed = {t.name for t in await first.list_tools()}
             untouched = {t.name for t in await second.list_tools()}
 
-        assert narrowed == set(SPEC.tool_sets["kv"]) | {SELECTION_TOOL_NAME}
+        assert narrowed == set(SPEC.tool_sets["document-kv"]) | {SELECTION_TOOL_NAME}
         assert untouched == everything
 
     @pytest.mark.asyncio
     async def test_a_new_session_starts_unnarrowed(self) -> None:
         mcp = self._server()
         async with Client(mcp) as first:
-            await first.call_tool("select_tool_sets", {"tool_sets": ["kv"]})
+            await first.call_tool("select_tool_sets", {"tool_sets": ["document-kv"]})
         everything = {t.name for t in await _list(mcp)}
-        assert len(everything) > len(SPEC.tool_sets["kv"]) + 1
+        assert len(everything) > len(SPEC.tool_sets["document-kv"]) + 1
 
     def test_the_module_keeps_no_selection_store_of_its_own(self) -> None:
         assert not hasattr(selection, "_SELECTIONS")

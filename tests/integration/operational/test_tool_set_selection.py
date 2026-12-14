@@ -18,7 +18,9 @@ from pathlib import Path
 import pytest
 from conftest import create_logging_test_session, extract_payload
 
-from cb_mcp.tools.operational import TOOL_SETS
+from cb_mcp.servers.operational.spec import SPEC
+
+TOOL_SETS = SPEC.tool_sets
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ENABLE = {"CB_MCP_ENABLE_TOOL_SET_SELECTION": "true"}
@@ -41,14 +43,14 @@ async def test_a_selection_narrows_the_list_and_keeps_the_way_back() -> None:
         assert "select_tool_sets" in before
 
         response = await session.call_tool(
-            "select_tool_sets", arguments={"tool_sets": ["query"]}
+            "select_tool_sets", arguments={"tool_sets": ["query-and-index"]}
         )
         payload = extract_payload(response)
         assert payload["success"] is True
-        assert payload["selected_tool_sets"] == ["query"]
+        assert payload["selected_tool_sets"] == ["query-and-index"]
 
         after = await _names(session)
-        assert after <= set(TOOL_SETS["query"]) | {"select_tool_sets"}
+        assert after <= set(TOOL_SETS["query-and-index"]) | {"select_tool_sets"}
         assert "select_tool_sets" in after, "the way back must never be narrowed away"
         assert after < before
 
@@ -57,7 +59,9 @@ async def test_a_selection_narrows_the_list_and_keeps_the_way_back() -> None:
 async def test_an_empty_selection_restores_the_full_list() -> None:
     async with create_logging_test_session(env_overrides=ENABLE) as session:
         before = await _names(session)
-        await session.call_tool("select_tool_sets", arguments={"tool_sets": ["query"]})
+        await session.call_tool(
+            "select_tool_sets", arguments={"tool_sets": ["query-and-index"]}
+        )
         response = await session.call_tool(
             "select_tool_sets", arguments={"tool_sets": []}
         )
@@ -74,16 +78,18 @@ async def test_an_unknown_set_is_refused_and_changes_nothing() -> None:
         )
         payload = extract_payload(response)
         assert payload["success"] is False
-        assert "kv" in payload["available_tool_sets"]
+        assert "document-kv" in payload["available_tool_sets"]
         assert await _names(session) == before
 
 
 @pytest.mark.asyncio
 async def test_a_selection_cannot_add_what_the_operator_removed() -> None:
-    victim = sorted(TOOL_SETS["query"])[0]
+    victim = sorted(TOOL_SETS["query-and-index"])[0]
     env = {**ENABLE, "CB_MCP_DISABLED_TOOLS": victim}
     async with create_logging_test_session(env_overrides=env) as session:
-        await session.call_tool("select_tool_sets", arguments={"tool_sets": ["query"]})
+        await session.call_tool(
+            "select_tool_sets", arguments={"tool_sets": ["query-and-index"]}
+        )
         assert victim not in await _names(session)
 
 

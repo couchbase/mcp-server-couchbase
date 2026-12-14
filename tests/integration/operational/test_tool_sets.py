@@ -16,7 +16,9 @@ from pathlib import Path
 import pytest
 from conftest import create_logging_test_session
 
-from cb_mcp.tools.operational import TOOL_SETS
+from cb_mcp.servers.operational.spec import SPEC
+
+TOOL_SETS = SPEC.tool_sets
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -28,33 +30,37 @@ async def _listed(env: dict[str, str]) -> set[str]:
 
 @pytest.mark.asyncio
 async def test_a_named_set_loads_only_that_sets_tools() -> None:
-    listed = await _listed({"CB_MCP_TOOL_SETS": "query"})
+    listed = await _listed({"CB_MCP_TOOL_SETS": "query-and-index"})
     assert listed, "the query set should advertise at least one tool"
-    assert listed <= set(TOOL_SETS["query"]), (
+    assert listed <= set(TOOL_SETS["query-and-index"]), (
         f"tools outside the query set were advertised: "
-        f"{sorted(listed - set(TOOL_SETS['query']))}"
+        f"{sorted(listed - set(TOOL_SETS['query-and-index']))}"
     )
 
 
 @pytest.mark.asyncio
 async def test_several_sets_load_their_union() -> None:
-    listed = await _listed({"CB_MCP_TOOL_SETS": "query,reference"})
-    wanted = set(TOOL_SETS["query"]) | set(TOOL_SETS["reference"])
+    listed = await _listed(
+        {"CB_MCP_TOOL_SETS": "query-and-index,cluster-setup-and-health"}
+    )
+    wanted = set(TOOL_SETS["query-and-index"]) | set(
+        TOOL_SETS["cluster-setup-and-health"]
+    )
     assert listed <= wanted
 
 
 @pytest.mark.asyncio
 async def test_no_set_named_loads_more_than_any_one_set() -> None:
     everything = await _listed({})
-    one_set = await _listed({"CB_MCP_TOOL_SETS": "query"})
+    one_set = await _listed({"CB_MCP_TOOL_SETS": "query-and-index"})
     assert one_set < everything, "unset must keep today's full tool list"
 
 
 @pytest.mark.asyncio
 async def test_disabled_tools_still_subtracts_from_a_set() -> None:
-    victim = sorted(TOOL_SETS["query"])[0]
+    victim = sorted(TOOL_SETS["query-and-index"])[0]
     listed = await _listed(
-        {"CB_MCP_TOOL_SETS": "query", "CB_MCP_DISABLED_TOOLS": victim}
+        {"CB_MCP_TOOL_SETS": "query-and-index", "CB_MCP_DISABLED_TOOLS": victim}
     )
     assert victim not in listed
 
@@ -75,4 +81,4 @@ def test_an_unknown_set_stops_the_server_and_names_the_real_ones() -> None:
     )
     assert result.returncode != 0
     assert "no_such_set" in result.stderr
-    assert "kv" in result.stderr  # a real set name is offered
+    assert "document-kv" in result.stderr  # a real set name is offered

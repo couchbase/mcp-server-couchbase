@@ -255,7 +255,7 @@ tool_gating_options = compose(
         "--tool-sets",
         "tool_sets",
         envvar="CB_MCP_TOOL_SETS",
-        help="Comma-separated names of the tool sets to load (e.g. 'kv,query'). "
+        help="Comma-separated names of the tool sets to load (e.g. 'document-kv,query-and-index'). "
         "An allow list: only tools in the named sets are registered. Omit to "
         "load everything, which is the default and the existing behaviour. "
         "--disabled-tools still applies, as a subtraction afterwards.",

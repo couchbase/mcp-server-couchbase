@@ -606,23 +606,12 @@ On Capella, the operational server also [disables some admin tools automatically
 `CB_MCP_TOOL_SETS` loads only the tools in the named sets, so an agent that does one kind of job is offered one kind of tool. It is an allow list, applied before `CB_MCP_DISABLED_TOOLS`, which still subtracts afterwards. Leave it unset to load everything, which is the default.
 
 ```bash
-CB_MCP_TOOL_SETS="kv,query"
+CB_MCP_TOOL_SETS="document-kv,query-and-index"
 ```
 
-The operational server declares these sets:
+A tool set is a [category](#disabling-a-whole-category): the same names, the same members. The name that hides a group in `CB_MCP_DISABLED_TOOLS` selects it here, so there is one list to learn. See that section for the categories and the tools in each.
 
-| Set | Covers |
-| --- | --- |
-| `kv` | Document and sub-document reads and writes |
-| `query` | SQL++ queries, query plans and collection schemas |
-| `search` | Search (FTS) indexes and `run_search` |
-| `vector` | Vector queries, vector search and vector index creation |
-| `indexes` | Query index management and advisor tools |
-| `diagnostics` | Cluster health, metrics and slow-query diagnostics |
-| `provisioning` | Buckets, scopes and collections |
-| `reference` | `discover_tool_input_values` |
-
-A tool can belong to more than one set (`create_query_index` is in both `vector` and `indexes`). An unknown set name stops the server at startup and names the sets that exist. Tool sets only narrow: read-only mode, scopes and `CB_MCP_DISABLED_TOOLS` apply on top, and a set can never add a tool they remove. The Operational Insights server declares no tool sets.
+An unknown set name stops the server at startup and names the sets that exist. Every tool is in exactly one set. Tool sets only narrow: read-only mode, scopes and `CB_MCP_DISABLED_TOOLS` apply on top, and a set can never add a tool they remove. The Operational Insights server declares no tool sets.
 
 #### Letting the agent choose its own tool sets
 

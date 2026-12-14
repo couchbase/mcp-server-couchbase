@@ -88,37 +88,39 @@ class TestSelectionNarrows:
         assert _register(self.spec, tool_sets="") == set(self.spec.tools.all_tool_names)
 
     def test_one_set_loads_exactly_that_set(self) -> None:
-        loaded = _register(self.spec, tool_sets="kv")
-        assert loaded == set(self.spec.tool_sets["kv"])
+        loaded = _register(self.spec, tool_sets="document-kv")
+        assert loaded == set(self.spec.tool_sets["document-kv"])
 
     def test_two_sets_load_the_union(self) -> None:
-        loaded = _register(self.spec, tool_sets="kv,query")
-        expected = set(self.spec.tool_sets["kv"]) | set(self.spec.tool_sets["query"])
+        loaded = _register(self.spec, tool_sets="document-kv,query-and-index")
+        expected = set(self.spec.tool_sets["document-kv"]) | set(
+            self.spec.tool_sets["query-and-index"]
+        )
         assert loaded == expected
 
     def test_whitespace_around_names_is_tolerated(self) -> None:
-        assert _register(self.spec, tool_sets=" kv , query ") == _register(
-            self.spec, tool_sets="kv,query"
-        )
+        assert _register(
+            self.spec, tool_sets=" document-kv , query-and-index "
+        ) == _register(self.spec, tool_sets="document-kv,query-and-index")
 
     def test_a_repeated_set_is_not_a_problem(self) -> None:
-        assert _register(self.spec, tool_sets="kv,kv") == _register(
-            self.spec, tool_sets="kv"
+        assert _register(self.spec, tool_sets="document-kv,document-kv") == _register(
+            self.spec, tool_sets="document-kv"
         )
 
     def test_an_unknown_set_fails_at_startup_and_names_the_real_ones(self) -> None:
         """Loading nothing and leaving the operator to work out why is the
         failure mode this replaces, not one it should reproduce."""
         with pytest.raises(ValueError) as excinfo:
-            _register(self.spec, tool_sets="kv,nonsense")
+            _register(self.spec, tool_sets="document-kv,nonsense")
         message = str(excinfo.value)
         assert "nonsense" in message
-        assert "kv" in message
+        assert "document-kv" in message
 
     def test_read_only_mode_still_applies_within_a_set(self) -> None:
         """Narrowing is not a way around read-only mode."""
-        loaded = _register(self.spec, tool_sets="kv", read_only_mode=True)
-        assert loaded == set(self.spec.tool_sets["kv"]) & set(
+        loaded = _register(self.spec, tool_sets="document-kv", read_only_mode=True)
+        assert loaded == set(self.spec.tool_sets["document-kv"]) & set(
             self.spec.tools.read_only_tool_names
         )
         assert not loaded & set(self.spec.tools.write_tool_names)
@@ -126,7 +128,7 @@ class TestSelectionNarrows:
     def test_disabled_tools_still_applies_after_the_set_is_resolved(self) -> None:
         """The deny list composes with the allow list rather than replacing it."""
         loaded = _register(
-            self.spec, tool_sets="kv", disabled_tools="delete_document_by_id"
+            self.spec, tool_sets="document-kv", disabled_tools="delete_document_by_id"
         )
         assert "delete_document_by_id" not in loaded
         assert "get_document_by_id" in loaded
