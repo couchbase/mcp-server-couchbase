@@ -482,10 +482,6 @@ def _extract_metadata(result: Any) -> dict[str, Any]:
 # Async queries: the query_handle token
 # --------------------------------------------------------------------------
 
-#: Version of our token envelope, so its shape can change later without
-#: misreading tokens already handed out.
-_TOKEN_VERSION = 1
-
 #: The only shape of ``handle`` path a token may carry: the server's status
 #: endpoint, as ``start_query`` returns it (``/api/v1/request/status/<id>/<n>``).
 #: The SDK sends the status request to whatever path the handle names, with
@@ -507,7 +503,7 @@ def encode_query_handle(
 ) -> str:
     """Wrap the SDK's serialized handle, plus an export destination, as one token.
 
-    The result is base64url (unpadded) of ``{"v": 1, "h": <sdk>, "d": <dest>}``.
+    The result is base64url (unpadded) of ``{"h": <sdk>, "d": <dest>}``.
     The SDK's string is kept whole and treated as opaque, as its docs ask:
     the API is VOLATILE, and nesting it means a change to its contents never
     changes this token's format.
@@ -522,7 +518,7 @@ def encode_query_handle(
     back in: :func:`decode_query_handle` confines the handle path to the
     status endpoint, and the destination only feeds response text.
     """
-    payload: dict[str, Any] = {"v": _TOKEN_VERSION, "h": sdk_serialized}
+    payload: dict[str, Any] = {"h": sdk_serialized}
     if destination is not None:
         payload["d"] = destination
     raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -536,7 +532,7 @@ def decode_query_handle(token: str) -> tuple[str, dict[str, Any] | None]:
         payload = json.loads(raw)
     except (binascii.Error, ValueError, TypeError):
         raise InvalidQueryHandleError(token) from None
-    if not isinstance(payload, dict) or payload.get("v") != _TOKEN_VERSION:
+    if not isinstance(payload, dict):
         raise InvalidQueryHandleError(token)
     sdk_serialized = payload.get("h")
     destination = payload.get("d")

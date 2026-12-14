@@ -102,8 +102,8 @@ class TestToken:
         [
             "",
             "not base64 !!",
-            "e30",  # {} — no version
-            encode_query_handle("x").replace("eyJ2Ijox", "eyJ2Ijoy"),  # v: 2
+            "e30",  # {} — no handle
+            "WzFd",  # [1] — not an object
             # A handle from before the tools were stateless: a bare uuid hex.
             "0f3b9c1e2d4a4b6c8e0f1a2b3c4d5e6f",
         ],
