@@ -43,7 +43,8 @@ async def _write(session, doc_id: str, content: dict) -> None:
         "upsert_document_by_id",
         arguments={**_keyspace(), "document_id": doc_id, "document_content": content},
     )
-    assert extract_payload(response) == {"success": True}
+    # A write also reports the document's cas, so check the flag, not the dict.
+    assert extract_payload(response)["success"] is True
 
 
 async def _read_batch(session, ids: list[str]):
