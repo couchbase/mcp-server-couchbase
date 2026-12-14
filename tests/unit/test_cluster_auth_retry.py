@@ -3,7 +3,7 @@
 Properties asserted:
 
 * Only *authentication* rejections are retried (SDK AuthenticationException,
-  SQL++ 2120, REST 401) — never authorization failures (403, SQL++ 13014),
+  REST 401) — never authorization failures (403, SQL++ 13014),
   which a fresh token for the same identity would not change.
 * At most one retry, and only when the provider discarded a credential.
 * Providers without the capability (static credentials) get no retry.
@@ -81,10 +81,8 @@ class TestClassification:
         "exc",
         [
             AuthenticationException("kv auth"),
-            InternalServerFailureException(2120),
             _http_error(401),
             _wrapped_by_tool(AuthenticationException("kv auth")),
-            _wrapped_by_tool(InternalServerFailureException(2120)),
             RuntimeError(
                 "Failed to reach any host in ['127.0.0.1:8091']: Client error "
                 "'401 Unauthorized' for url 'http://127.0.0.1:8091/pools/default'"
@@ -93,10 +91,8 @@ class TestClassification:
         ],
         ids=[
             "kv-auth",
-            "query-2120",
             "rest-401",
             "kv-auth-chained",
-            "query-2120-chained",
             "rest-401-failover-text",
             "rest-401-rejected-text",
         ],
@@ -428,8 +424,11 @@ class TestStructuredEvidenceWins:
         except RuntimeError as outer:
             assert not is_cluster_auth_rejection(outer)
 
-    def test_sdk_2120_is_still_a_rejection_whatever_the_text(self) -> None:
-        assert is_cluster_auth_rejection(self._sdk_query_error(2120))
+    def test_sdk_auth_exception_is_still_a_rejection_whatever_the_text(
+        self,
+    ) -> None:
+        err = AuthenticationException(f"query failed: statement={self.QUERY}")
+        assert is_cluster_auth_rejection(err)
 
     def test_http_status_decides_over_text(self) -> None:
         err = _http_error(403)
