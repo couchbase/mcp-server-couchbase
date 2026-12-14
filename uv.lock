@@ -1,11 +1,11 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11, <3.15"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
     "python_full_version >= '3.14' and sys_platform == 'win32'",
     "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
     "python_full_version < '3.14' and sys_platform == 'win32'",
     "(python_full_version < '3.12' and sys_platform == 'emscripten') or (python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32')",
 ]
@@ -289,7 +289,7 @@ wheels = [
 
 [[package]]
 name = "couchbase-mcp-server"
-version = "1.1.0"
+version = "1.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "click" },
@@ -323,7 +323,7 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'bedrock-embeddings'", specifier = ">=1.34,<2.0" },
     { name = "click", specifier = ">=8.2.1,<9.0.0" },
     { name = "couchbase", specifier = ">=4.4.0,<5.0.0" },
-    { name = "couchbase-operational-insights", specifier = ">=1.0.0,<2.0.0" },
+    { name = "couchbase-operational-insights", git = "https://github.com/couchbase/operational-insights-python-client?rev=e04651931e31fa4f41adb616d824a842414caed8" },
     { name = "cryptography", marker = "extra == 'dev'", specifier = ">=42.0.0,<52.0.0" },
     { name = "fastmcp", specifier = ">=3.4.3,<4.0.0" },
     { name = "httptools", specifier = ">=0.8.0,<1.0.0" },
@@ -343,18 +343,14 @@ provides-extras = ["dev", "bedrock-embeddings"]
 
 [[package]]
 name = "couchbase-operational-insights"
-version = "1.0.0"
-source = { registry = "https://pypi.org/simple" }
+version = "1.0.0.dev1"
+source = { git = "https://github.com/couchbase/operational-insights-python-client?rev=e04651931e31fa4f41adb616d824a842414caed8#e04651931e31fa4f41adb616d824a842414caed8" }
 dependencies = [
     { name = "anyio" },
     { name = "cryptography" },
     { name = "httpx2" },
     { name = "ijson" },
     { name = "sniffio" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/94/80/d26a4d289fedb299f8f0e0a83323a6f2220f7b00d55b348f1e1082722755/couchbase_operational_insights-1.0.0.tar.gz", hash = "sha256:2746714997556ece02864ee84c2b319a6b6308d2fec2c2e6c5d1b88cd54926bf", size = 87977, upload-time = "2026-10-15T18:37:31.914Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/b2/42/4adf1df9befe59960388bb9628927c3c606419004c773b27a95ebfc7d41c/couchbase_operational_insights-1.0.0-py3-none-any.whl", hash = "sha256:ab421a88611438e50a108b8a0dbe9773358fb6210637a6852bf91156cb8fe1ca", size = 153524, upload-time = "2026-10-15T18:37:30.583Z" },
 ]
 
 [[package]]
@@ -761,8 +757,8 @@ name = "httpcore2"
 version = "2.17.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "h11", marker = "python_full_version < '3.12' or sys_platform != 'emscripten'" },
-    { name = "truststore", marker = "python_full_version < '3.12' or sys_platform != 'emscripten'" },
+    { name = "h11" },
+    { name = "truststore" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ae/c2/5ceabefc58023fb8d40d16f35e389d6ce1f0641e07852e20b10a17723ada/httpcore2-2.17.0.tar.gz", hash = "sha256:cf652b1f8e892ada4ab189b395c444ca3afbea4cb9a05f9a8359431228c0d040", size = 71463, upload-time = "2026-11-30T15:51:48.882Z" }
 wheels = [
@@ -989,8 +985,8 @@ name = "importlib-metadata"
 version = "10.2.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "lazy-importer", marker = "(python_full_version < '3.14' and sys_platform != 'emscripten') or (python_full_version < '3.12' and sys_platform == 'emscripten')" },
-    { name = "zipp", marker = "(python_full_version < '3.14' and sys_platform != 'emscripten') or (python_full_version < '3.12' and sys_platform == 'emscripten')" },
+    { name = "lazy-importer" },
+    { name = "zipp" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a6/91/0ef39e4ef4407de276289a3759977ac3a8cc546f59c55d725750eae3f41b/importlib_metadata-10.2.0.tar.gz", hash = "sha256:9413a2029fd9ca5669d27f1386071bbfe3c7ebca0545692ec975088241fe1d79", size = 72457, upload-time = "2026-11-09T19:09:10.915Z" }
 wheels = [
@@ -2093,8 +2089,8 @@ name = "secretstorage"
 version = "3.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "cryptography", marker = "(python_full_version < '3.12' and sys_platform == 'emscripten') or (sys_platform != 'emscripten' and sys_platform != 'win32')" },
-    { name = "jeepney", marker = "(python_full_version < '3.12' and sys_platform == 'emscripten') or (sys_platform != 'emscripten' and sys_platform != 'win32')" },
+    { name = "cryptography" },
+    { name = "jeepney" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/1c/03/e834bcd866f2f8a49a85eaff47340affa3bfa391ee9912a952a1faa68c7b/secretstorage-3.5.0.tar.gz", hash = "sha256:f04b8e4689cbce351744d5537bf6b1329c6fc68f91fa666f60a380edddcd11be", size = 19884, upload-time = "2025-11-23T19:02:53.191Z" }
 wheels = [

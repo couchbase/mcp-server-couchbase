@@ -20,7 +20,7 @@ This repository ships **more than one MCP server** in a single distribution (`co
 | Tests | `tests/{unit,integration}/operational/`, `tests/accuracy/` | `tests/{unit,integration}/operational_insights/` |
 | CI workflow | `test.yml` | `operational-insights-integration-tests.yml` |
 | Default HTTP port / log file | `8000` / `mcp_server.log` | `8001` / `mcp_server_operational_insights.log` |
-| Multiple workers (`--workers`) | Supported | Not supported (async query handles live in process memory) |
+| Multiple workers (`--workers`) | Supported | Supported |
 
 Everything else — the app builder, CLI option stacks, tool registration and gating, OAuth, logging, auditing, and `get_server_configuration_status` — is **shared machinery** under `src/cb_mcp/core/`, `src/cb_mcp/audit/`, and `src/cb_mcp/utils/`. A change there affects every server, so it needs tests that cover all of them (see [Testing](#-testing)).
 
@@ -256,10 +256,10 @@ Backed by the `couchbase-operational-insights` SDK, targeting **self-managed Ope
 
 - **Connections are HTTP(S) URLs**, not `couchbase://` connection strings (e.g. `http://localhost:8095`), configured through the `CB_OPERATIONAL_INSIGHTS_*` flags in `src/cb_mcp/servers/operational_insights/cli.py`.
 - **Prefix every tool name with `operational_insights_`** so it can never collide with an operational tool in a client connected to both servers.
-- **Read-only enforcement for queries:** `operational_insights_run_query_sync` / `_async` accept DDL and DML, so read-only mode (and a token lacking the write scope) is enforced at runtime by running the statement with `QueryOptions(readonly=True)`, so the cluster itself rejects DML/DDL — there is no client-side parser. Keep that for any new statement-running tool.
+- **Read-only enforcement for queries:** `operational_insights_run_query_sync` / `_async` accept DDL and DML, so read-only mode (and a token lacking the write scope) is enforced at runtime by running the statement with `readonly=True`, so the cluster itself rejects DML/DDL — there is no client-side parser. Keep that for any new statement-running tool. Use the option class the SDK call expects: `QueryOptions` for `execute_query`, `StartQueryOptions` for `start_query`. The two are unrelated `dict` subclasses, and `start_query` sends a `QueryOptions` as a positional query parameter instead, so the query runs unrestricted.
 - **Audit classification of statements** uses a deliberate `SELECT`/`EXPLAIN` allow-list (`_audit_statement_class` in `query.py`), because `lark-sqlpp` does not parse the Analytics dialect. Anything not provably a read is audited as a write — keep it fail-closed.
 - **`COPY ... TO` needs its own read-only check.** The cluster classifies it as read-only, so `readonly=True` does not block it, but it writes to external storage or a KV collection. The query tools block it client-side in read-only mode — keep that check, and treat `copy_to_*` arguments as a write for annotations and auditing.
-- **Async query handles are per-process state** (`src/cb_mcp/utils/operational_insights/handle_registry.py`), which is why this server sets `supports_multiple_workers=False`. New async-style tools should reuse the registry rather than add a second store, and must not assume multi-worker deployment.
+- **Async query handles are stateless.** The `query_handle` is the SDK's serialized handle (`BlockingQueryHandle.to_serialized()`, restored with `from_serialized`) wrapped in a versioned base64url token, so nothing is kept between calls and the server supports `--workers`. Keep it that way: don't add per-process state to these tools. The token is a bearer capability, so never log it.
 - **Result size**: row-returning tools stream through `collect_rows_within_budget(..., limit_bytes=max_query_result_size_for(ctx))`, which honours `--operational-insights-query-result-max-size` and reports `truncated: true` when the budget is hit. Do the same in new row-returning tools.
 - **SDK logging:** this server owns the `couchbase_operational_insights` SDK's log forwarding (`sdk_logging.py`); don't initialise it anywhere else.
 
@@ -389,7 +389,7 @@ PRs without testing evidence will be sent back for it before review.
    # Over Streamable HTTP
    ... --transport http
 
-   # With several workers (operational server only — checks your tool keeps no per-process state)
+   # With several workers (checks your tool keeps no per-process state)
    ... --transport http --workers 4
 
    # With audit logging on, to check your tool's audit records
@@ -582,8 +582,8 @@ imports each package first in a clean subprocess to catch this.
 calls — and `close()` should encapsulate whatever teardown its client needs;
 the shared lifespan just calls `close()` and should never type-switch on the
 client. If your tools need more from the provider than those three methods
-(a `get_cluster` of your SDK's type, or extra state like the Operational
-Insights server's `handle_registry`), declare a protocol extending
+(such as a `get_cluster` of your SDK's type, as the Operational Insights
+server's provider has), declare a protocol extending
 `ProviderLifecycle` next to your service's helpers, not in `core/` — `core`
 must stay free of every SDK. Add both to
 `tests/unit/test_provider_contracts.py`, which is what replaced the

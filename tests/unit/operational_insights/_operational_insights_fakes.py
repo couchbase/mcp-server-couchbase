@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from cb_mcp.utils.context import AppContext
-from cb_mcp.utils.operational_insights.handle_registry import QueryResultsRegistry
 
 
 def make_operational_insights_ctx(
@@ -20,15 +19,11 @@ def make_operational_insights_ctx(
     """Build a fake ``Context`` plus its underlying cluster mock.
 
     Returns ``(ctx, cluster)`` so each test can program
-    ``cluster.execute_query(...).get_all_rows()`` directly. The provider's
-    ``handle_registry`` is a real ``QueryResultsRegistry`` (not a further
-    mock) — accessing it on a bare ``MagicMock`` would otherwise auto-vend a
-    fake attribute, and the async query tools need real token minting/eviction.
+    ``cluster.execute_query(...).get_all_rows()`` directly.
     """
     cluster = MagicMock()
     provider = MagicMock()
     provider.get_cluster.return_value = cluster
-    provider.handle_registry = QueryResultsRegistry()
     app_context = AppContext(
         cluster_provider=provider,
         read_only_mode=read_only_mode,

@@ -24,8 +24,7 @@ Two protocols, split by *who calls what*:
 A second service declares its own provider protocol next to that service's
 helpers rather than here — see
 ``cb_mcp.utils.operational_insights.contracts.OperationalInsightsProvider``,
-which adds ``handle_registry`` on top of a different ``get_cluster`` return
-type. Keeping only the service-agnostic half in ``core`` is what lets this
+whose ``get_cluster`` returns a different SDK's ``Cluster``. Keeping only the service-agnostic half in ``core`` is what lets this
 module stay free of *both* SDKs.
 
 The ``couchbase`` import below is deliberately under ``TYPE_CHECKING``: it

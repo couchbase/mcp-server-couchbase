@@ -71,9 +71,8 @@ class AppContext:
 def get_cluster_provider(ctx: Context) -> ProviderLifecycle | None:
     """Return this request's provider, as the service-agnostic contract.
 
-    Callers needing a service-specific member (``get_cluster``, or the
-    Operational Insights server's ``handle_registry``) narrow via their own
-    server's accessor rather than widening this return type — that is what
+    Callers needing a service-specific member (``get_cluster``) narrow via
+    their own server's accessor rather than widening this return type — that is what
     keeps this module from naming either SDK.
     """
     return ctx.request_context.lifespan_context.cluster_provider  # type: ignore[no-any-return]

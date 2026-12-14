@@ -210,3 +210,12 @@ packages = ["src/cb_mcp", "src/providers"]
 
 [tool.uv]
 package = true
+
+# TEMPORARY: the stateless async-handle API (QueryHandle.to_serialized /
+# from_serialized, PYCO-111) and FetchResultsOptions.read_timeout (PYCO-116,
+# RFC-0085 rev 4) are not yet in a PyPI release (latest is 1.0.0). Pinned to
+# the PYCO-116 branch head, which builds on main's ec54d13, at an exact commit
+# so the lock cannot drift. Replace with a version floor on the dependency
+# above once the SDK publishes a release with them.
+[tool.uv.sources]
+couchbase-operational-insights = { git = "https://github.com/couchbase/operational-insights-python-client", rev = "e04651931e31fa4f41adb616d824a842414caed8" }

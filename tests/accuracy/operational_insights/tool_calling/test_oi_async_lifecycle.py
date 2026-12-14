@@ -115,9 +115,9 @@ async def _score_handle_case(
 
     This does not go through ``run_accuracy_case``: that helper opens the
     session itself and reads ``case.prompt`` from an already-constructed
-    case, but here the prompt cannot exist until a handle has been minted
-    *inside* that same session (handles live in the server process's lifespan
-    registry, so one from an earlier session is unknown to a later one).
+    case, but here the prompt cannot exist until a handle has been minted,
+    and minting it in the same session keeps the query's start and its
+    cleanup together.
 
     The sequence below is otherwise identical to the shared runner — seed,
     ``client.reset()`` so seeding is not scored, drive the agent, best-effort

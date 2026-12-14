@@ -12,7 +12,7 @@ This module is that check, done honestly: it reads the members off each
 protocol and asserts the concrete provider actually has them. It is not a
 type check — only a static checker can compare signatures — but it catches
 the failure that actually happens in practice, which is a member that is
-missing, renamed, or (for ``handle_registry``) never assigned in ``__init__``.
+missing or renamed.
 
 Importing both providers here pulls in both SDKs. That is fine in a test
 process and deliberate in exactly the same way ``tests/_all_specs.py`` is —
@@ -41,8 +41,8 @@ def _protocol_members(protocol: type) -> set[str]:
 
     Walks the MRO rather than using ``__protocol_attrs__``, which only
     exists on Python 3.12+; this project supports 3.11. Annotations are
-    collected alongside ``vars`` so attribute members (``handle_registry``)
-    count, not just methods.
+    collected alongside ``vars`` so attribute members count, not just
+    methods.
     """
     members: set[str] = set()
     for klass in protocol.__mro__:
@@ -118,18 +118,6 @@ def test_provider_satisfies_the_shared_lifecycle(provider_cls):
             f"{provider_cls.__name__}.{member} is missing or not callable; "
             "the shared lifespan and status tool both rely on it"
         )
-
-
-def test_insights_provider_registry_is_per_instance():
-    """``handle_registry`` is instance state, not a class attribute.
-
-    Two servers sharing one registry would let a token minted by one be
-    redeemed against the other's cluster. The protocol can only say the
-    member exists; this says it is not shared.
-    """
-    first = OperationalInsightsClusterProvider(settings=_NO_SETTINGS)
-    second = OperationalInsightsClusterProvider(settings=_NO_SETTINGS)
-    assert first.handle_registry is not second.handle_registry
 
 
 @pytest.mark.parametrize(
