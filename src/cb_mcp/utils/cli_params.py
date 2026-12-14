@@ -111,6 +111,11 @@ class CredentialProfile(NamedTuple):
     resolve: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None
     #: Optional: logs what ``resolve`` replaced. Called once logging is up.
     log_warnings: Callable[[Mapping[str, Any]], None] | None = None
+    #: Whether this server can authenticate to its cluster with a JWT instead
+    #: of these credentials. Only then does it get the ``--cluster-jwt-*``
+    #: flags; a server that cannot use them never sees them, so a shared
+    #: environment carrying ``CB_MCP_CLUSTER_JWT_*`` cannot affect it.
+    cluster_jwt: bool = False
 
     def _raw_settings(self, params: Mapping[str, Any]) -> dict[str, Any]:
         return {key: params[key] for key in self.settings_keys}
@@ -137,6 +142,7 @@ CLUSTER_CREDENTIALS = CredentialProfile(
         "client_cert_path",
         "client_key_path",
     ),
+    cluster_jwt=True,
 )
 
 #: Operational Insights speaks HTTP(S) rather than ``couchbase://``, but
@@ -485,7 +491,9 @@ class CliParams:
     transport: TransportParams
     gating: GatingParams
     oauth: OAuthParams
-    cluster_jwt: ClusterJwtParams
+    #: ``None`` for a server whose credentials do not support cluster JWT
+    #: (``CredentialProfile.cluster_jwt``): it has no such flags.
+    cluster_jwt: ClusterJwtParams | None
     embedding: EmbeddingParams
     #: Raw audit flags, resolved lazily by :attr:`audit`.
     audit_params: Mapping[str, Any] = field(default_factory=dict, repr=False)
@@ -539,7 +547,9 @@ class CliParams:
             transport=TransportParams.from_click(params),
             gating=GatingParams.from_click(params),
             oauth=OAuthParams.from_click(params),
-            cluster_jwt=ClusterJwtParams.from_click(params),
+            cluster_jwt=(
+                ClusterJwtParams.from_click(params) if credentials.cluster_jwt else None
+            ),
             embedding=EmbeddingParams.from_click(params),
             # Carried raw, not resolved: see :attr:`audit` for why resolution
             # must happen after logging is configured. Narrowed to the audit
@@ -586,7 +596,11 @@ class CliParams:
         ``oauth_enabled`` is whether MCP OAuth resolved to an auth provider. It
         selects the grant: with OAuth the caller's token is exchanged (per-user
         identity); without it the server uses client credentials.
+
+        Always ``None`` for a server that does not support cluster JWT.
         """
+        if self.cluster_jwt is None:
+            return None
         try:
             return resolve_cluster_jwt(
                 token_url=self.cluster_jwt.token_url,
@@ -698,8 +712,12 @@ def build_settings(
             "allowed_origins": list(cli.transport.allowed_origins),
             "allowed_hosts": list(cli.transport.allowed_hosts),
             **cli.oauth.as_settings(enabled=oauth_enabled),
-            **cli.cluster_jwt.as_settings(
-                enabled=cluster_jwt_enabled, mode=cluster_jwt_mode
+            **(
+                cli.cluster_jwt.as_settings(
+                    enabled=cluster_jwt_enabled, mode=cluster_jwt_mode
+                )
+                if cli.cluster_jwt is not None
+                else {}
             ),
             **cli.embedding.as_settings(),
             "disabled_tools": gated.disabled,
@@ -736,6 +754,9 @@ def server_options(
     ``--help`` could drift from the first's with nobody noticing. Defining it
     once here means the only per-server inputs are the three that genuinely
     differ: whose credentials, which default port, which default log file.
+    The credentials also decide whether the ``--cluster-jwt-*`` flags are
+    included (``CredentialProfile.cluster_jwt``), since cluster JWT is an
+    alternative way to authenticate with those credentials.
 
     Apply this *above* ``@click.version_option``, as the seven stacks were:
     ``--version`` is an eager option and its position in the list is asserted.
@@ -747,7 +768,7 @@ def server_options(
         tool_gating_options,
         logging_options(default_log_file=default_log_file),
         oauth_options,
-        cluster_jwt_options,
+        *((cluster_jwt_options,) if credentials.cluster_jwt else ()),
         audit_options,
         embedding_options,
     )

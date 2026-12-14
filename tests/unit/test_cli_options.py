@@ -627,6 +627,68 @@ class TestClusterJwtCli:
         assert "s3cret" not in result.output
 
 
+class TestClusterJwtIsOperationalOnly:
+    """Only the operational server can authenticate to its cluster with a JWT.
+
+    Regression (PR #389 review): the flags were composed for every server, so
+    Operational Insights listed them, and a shared environment carrying
+    ``CB_MCP_CLUSTER_JWT_*`` next to a password stopped it at startup with
+    "cannot be combined", although it never uses cluster JWT.
+    """
+
+    _JWT_ENV: ClassVar[dict[str, str]] = {
+        "CB_MCP_CLUSTER_JWT_TOKEN_URL": "https://auth.example.com/oauth/token",
+        "CB_MCP_CLUSTER_JWT_CLIENT_ID": "mcp-server",
+        "CB_MCP_CLUSTER_JWT_CLIENT_SECRET": "s3cret",
+        "CB_MCP_CLUSTER_JWT_AUDIENCE": "couchbase-cluster",
+    }
+
+    @staticmethod
+    def _settings(argv: list[str], env: dict[str, str]) -> dict:
+        lifespan_fn, fake_mcp = _capture_lifespan(argv, env=env)
+        captured: dict = {}
+
+        async def drive() -> None:
+            async with lifespan_fn(fake_mcp) as app_context:
+                captured.update(app_context.settings)
+
+        asyncio.run(drive())
+        return captured
+
+    def test_operational_lists_the_flags(self):
+        result = CliRunner().invoke(mcp_server.main, ["operational", "--help"])
+        assert "--cluster-jwt-token-url" in result.output
+
+    def test_operational_insights_does_not_list_the_flags(self):
+        result = CliRunner().invoke(mcp_server.main, ["operational-insights", "--help"])
+        assert result.exit_code == 0
+        assert "--cluster-jwt" not in result.output
+
+    def test_operational_insights_rejects_the_flags(self):
+        result = CliRunner().invoke(
+            mcp_server.main,
+            ["operational-insights", "--cluster-jwt-token-url", "https://x"],
+        )
+        assert result.exit_code == 2
+        assert "No such option" in result.output
+
+    def test_operational_insights_ignores_the_env_vars_next_to_a_password(self):
+        settings = self._settings(
+            ["operational-insights", "--username", "u", "--password", "hunter2"],
+            env=self._JWT_ENV,
+        )
+        assert settings["password"] == "hunter2"  # noqa: S105 - test fixture
+        assert not any(key.startswith("cluster_jwt") for key in settings)
+
+    def test_operational_still_reads_the_env_vars(self):
+        settings = self._settings(
+            ["operational", "--connection-string", "couchbases://example"],
+            env=self._JWT_ENV,
+        )
+        assert settings["cluster_jwt_enabled"] is True
+        assert settings["cluster_jwt_client_id"] == "mcp-server"
+
+
 class TestDisableX509StrictOption:
     """``CB_TLS_DISABLE_X509_STRICT`` / ``--disable-x509-strict`` reach settings.
 

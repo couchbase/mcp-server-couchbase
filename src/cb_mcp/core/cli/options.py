@@ -559,11 +559,11 @@ cluster_jwt_options = compose(
         "requested scope rather than the audience alone.",
     ),
 )
-"""Cluster-side JWT (client-credentials) configuration: how this server
-authenticates *to the cluster*, as distinct from oauth_options above, which is
-how MCP clients authenticate to this server. Composed for every server; only
-the operational server currently acts on it, in the same way embedding_options
-is shared but read by one server."""
+"""Cluster-side JWT configuration: how this server authenticates *to the
+cluster*, as distinct from oauth_options above, which is how MCP clients
+authenticate to this server. Composed only for servers whose credential
+profile sets ``cluster_jwt`` (today: operational), so other servers neither
+show these flags nor read the ``CB_MCP_CLUSTER_JWT_*`` variables."""
 
 
 audit_options = compose(
