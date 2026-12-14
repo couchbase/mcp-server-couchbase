@@ -43,11 +43,6 @@ SPEC = ServerSpec(
     scopes=ScopeSpec(read=SCOPE_READ, write=SCOPE_WRITE),
     annotations=TOOL_ANNOTATIONS,
     scope_hints=TOOL_SCOPE_HINTS,
-    # Async query handles live in one process's QueryResultsRegistry (see
-    # utils/operational_insights/handle_registry.py), so a token minted on
-    # one worker is unknown to the others. Single-process stateless HTTP is
-    # fine: the registry is per-process, not per-session.
-    supports_multiple_workers=False,
     # This server owns the couchbase_operational_insights SDK's logging.
     sdk_log_hook=bridge_sdk_logging,
     reported_dependencies=("couchbase-operational-insights",),
@@ -60,9 +55,6 @@ SPEC = ServerSpec(
     # client_cert_path/client_key_path/client_cert_password are this server's
     # mTLS client-certificate material and have no shared-list equivalent
     # (the operational server declares its own two-key subset the same way).
-    # The async query result timeout is a plain number of seconds, safe to
-    # log verbatim.
-    safe_settings_keys=("operational_insights_async_query_result_timeout",),
     secret_settings_keys=(
         "client_cert_path",
         "client_key_path",

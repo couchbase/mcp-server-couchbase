@@ -7,13 +7,11 @@ from couchbase_operational_insights.cluster import Cluster
 from fastmcp import Context
 
 from cb_mcp.servers.operational_insights.constants import (
-    DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT,
     OPERATIONAL_INSIGHTS_LOGGER_NAMESPACE,
 )
 from cb_mcp.utils.operational_insights.connection import (
     connect_to_operational_insights_cluster,
 )
-from cb_mcp.utils.operational_insights.handle_registry import QueryResultsRegistry
 
 logger = logging.getLogger(
     f"{OPERATIONAL_INSIGHTS_LOGGER_NAMESPACE}.providers.operational_insights"
@@ -29,23 +27,19 @@ class OperationalInsightsClusterProvider:
     coalesce on a threading — not asyncio — lock). Satisfies
     ``cb_mcp.utils.operational_insights.contracts.OperationalInsightsProvider``
     structurally — that protocol's ``ProviderLifecycle`` half is what the
-    shared machinery calls, and its other two members (``get_cluster``
-    returning an Operational Insights ``Cluster``, and ``handle_registry``) are what this
-    server's own tools reach for.
+    shared machinery calls, and its other member (``get_cluster`` returning
+    an Operational Insights ``Cluster``) is what this server's own tools
+    reach for.
 
     Two differences from ``OperationalClusterProvider`` make this a separate
-    class rather than a parameterization of it: teardown (``shutdown()``,
-    not ``close()``) and the handle registry.
+    class rather than a parameterization of it: the SDK, and teardown
+    (``shutdown()``, not ``close()``).
     """
 
     def __init__(self, settings: Mapping[str, Any]) -> None:
         self._settings = settings
         self._cluster: Cluster | None = None
         self._lock = threading.Lock()
-        # One registry per provider instance — same lifetime as the cluster
-        # connection. See handle_registry.py for why it lives here rather
-        # than on the shared AppContext.
-        self.handle_registry = QueryResultsRegistry()
 
     def get_cluster(
         self, ctx: Context
@@ -68,10 +62,6 @@ class OperationalInsightsClusterProvider:
             self._settings.get("client_cert_path"),  # type: ignore[arg-type]
             self._settings.get("client_key_path"),  # type: ignore[arg-type]
             self._settings.get("client_cert_password"),  # type: ignore[arg-type]
-            handle_request_timeout_seconds=self._settings.get(
-                "operational_insights_async_query_result_timeout",
-                DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT,
-            ),
         )
 
     def close(self) -> None:
@@ -87,10 +77,6 @@ class OperationalInsightsClusterProvider:
         if cluster is not None:
             cluster.shutdown()
             self._cluster = None
-            # Tracked handles reference this connection's HTTP client/thread
-            # pool, which shutdown() just tore down — evict them so a stale
-            # query_handle token can't be looked up after close().
-            self.handle_registry.clear()
 
     def get_configuration(
         self, ctx: Context
@@ -111,10 +97,6 @@ class OperationalInsightsClusterProvider:
             "client_cert_path_configured": bool(s.get("client_cert_path")),
             "client_key_path_configured": bool(s.get("client_key_path")),
             "client_cert_password_configured": bool(s.get("client_cert_password")),
-            "operational_insights_async_query_result_timeout": s.get(
-                "operational_insights_async_query_result_timeout",
-                DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT,
-            ),
         }
 
     def is_connected(

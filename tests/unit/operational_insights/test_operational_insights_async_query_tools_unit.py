@@ -1,678 +1,493 @@
-"""Unit tests for the Server Async Request API tools.
+"""Unit tests for the Server Async Request API tools (stateless handles).
 
-Ported from the ``analytics-mcp`` prototype (branch
-``DA-2027/Add-enterprise-tools``). Mocks both the cluster and the handle
-registry so the whole handle lifecycle (start -> poll -> fetch / discard /
-cancel) can be covered without a live cluster, including the error branches
--- which are returned as {"success": False, "error": ...}, never raised.
+The cluster and the SDK handles are mocked, except in ``TestRealSdkHandle``,
+which round-trips a token through the real SDK's ``from_serialized`` on a
+``Cluster`` that never connects (both calls are documented as making no
+network request).
 
-Also covers the read-only wiring that the prototype never had:
-``operational_insights_run_query_async`` passes ``QueryOptions(readonly=True)`` to the SDK itself
-whenever the server is in read-only mode or the caller's token lacks the
-write scope, and additionally blocks ``COPY ... TO`` client-side under those
-same conditions -- mirroring ``operational_insights_run_query_sync``'s tests in
-test_operational_insights_query_tools_unit.py.
+The point these tests pin, beyond the shared envelope shapes, is that nothing
+is held between calls: every follow-up rebuilds its handle from the token
+alone, on whatever cluster the request resolves.
 """
 
+import json
 from datetime import timedelta
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from _operational_insights_fakes import make_operational_insights_ctx
+from couchbase_operational_insights.cluster import Cluster
+from couchbase_operational_insights.credential import Credential
+from couchbase_operational_insights.errors import QueryError, QueryNotFoundError
 from couchbase_operational_insights.errors import (
     TimeoutError as OperationalInsightsTimeoutError,
 )
+from couchbase_operational_insights.options import QueryOptions, StartQueryOptions
 
-from cb_mcp.servers.operational_insights.cli import (
-    OPERATIONAL_INSIGHTS_ASYNC_QUERY_RESULT_TIMEOUT_KEY,
-)
-from cb_mcp.servers.operational_insights.constants import (
-    DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT,
-    MAX_ASYNC_QUERY_RESULT_TIMEOUT,
-)
+from cb_mcp.tools.operational_insights import query
 from cb_mcp.tools.operational_insights.query import (
+    InvalidQueryHandleError,
+    decode_query_handle,
+    encode_query_handle,
     operational_insights_cancel_async_query,
     operational_insights_discard_async_query_results,
     operational_insights_get_async_query_results,
     operational_insights_run_query_async,
 )
 from cb_mcp.utils.constants import SCOPE_READ, SCOPE_WRITE
-from cb_mcp.utils.operational_insights.handle_registry import (
-    QueryResultsRegistry,
-    UnknownHandleError,
+
+_MODULE = "cb_mcp.tools.operational_insights.query"
+SDK_SERIALIZED = json.dumps(
+    {"requestID": "req-1", "handle": "/api/v1/request/status/req-1/h"}
 )
 
-TIMEOUT_ENV_VAR = "CB_MCP_OPERATIONAL_INSIGHTS_ASYNC_QUERY_RESULT_TIMEOUT"
 
-
-def _make_ctx(*, read_only_mode: bool = False):
-    """Build a ctx carrying a mock cluster and its (real) handle registry.
-
-    Returns ``(ctx, cluster, registry)``; the registry is real rather than
-    mocked so the tests exercise the actual token minting/eviction the tools
-    depend on.
-    """
-    ctx, cluster = make_operational_insights_ctx(read_only_mode=read_only_mode)
-    registry = ctx.request_context.lifespan_context.cluster_provider.handle_registry
-    return ctx, cluster, registry
-
-
-def _make_result(rows: list, result_count: int = 1, result_size: int = 42) -> MagicMock:
-    """A mock query result with the metadata chain the tools read.
-
-    Timing accessors return ``timedelta`` like the real SDK does, so the
-    conversion to JSON-safe milliseconds is actually exercised.
-    """
+def _make_result(rows: list) -> MagicMock:
     result = MagicMock()
-    # The tool streams via rows(); get_all_rows is kept for any test that
-    # still asserts against the older accessor.
-    result.get_all_rows.return_value = rows
-    # A fresh iterator per call, mirroring the SDK: the server keeps the
-    # result buffers after a fetch, so re-fetching a handle must yield the
-    # rows again rather than an exhausted stream.
     result.rows.side_effect = lambda: iter(rows)
     meta = result.metadata.return_value
     meta.warnings.return_value = []
     metrics = meta.metrics.return_value
     metrics.elapsed_time.return_value = timedelta(milliseconds=12.5)
     metrics.execution_time.return_value = timedelta(milliseconds=3)
-    metrics.result_count.return_value = result_count
-    metrics.result_size.return_value = result_size
+    metrics.result_count.return_value = len(rows)
+    metrics.result_size.return_value = 42
     metrics.processed_objects.return_value = 7
     return result
 
 
-def _start(ctx, cluster, statement: str = "SELECT 1 AS one") -> tuple[str, MagicMock]:
-    """Run operational_insights_run_query_async and return (token, the mock handle it registered)."""
+def _start(ctx, cluster, statement="SELECT 1 AS one", **kwargs) -> str:
+    started = MagicMock()
+    started.to_serialized.return_value = SDK_SERIALIZED
+    cluster.start_query.return_value = started
+    with patch(f"{_MODULE}.get_access_token", return_value=None):
+        result = operational_insights_run_query_async(ctx, statement, **kwargs)
+    assert result["success"] is True, result
+    return result["query_handle"]
+
+
+def _restored(ready: bool, rows: list | None = None) -> MagicMock:
+    """A handle as ``_restore_handle`` would rebuild it, with its status programmed."""
     handle = MagicMock()
-    cluster.start_query.return_value = handle
-    with patch(
-        "cb_mcp.tools.operational_insights.query.get_access_token",
-        return_value=None,
-    ):
-        result = operational_insights_run_query_async(ctx, statement)
-    assert result["success"] is True
-    return result["query_handle"], handle
+    status = handle.fetch_status.return_value
+    status.results_ready.return_value = ready
+    if rows is not None:
+        status.result_handle.return_value.fetch_results.return_value = _make_result(
+            rows
+        )
+    return handle
+
+
+# --------------------------------------------------------------------------
+# Token
+# --------------------------------------------------------------------------
+
+
+class TestToken:
+    def test_round_trip_without_destination(self) -> None:
+        token = encode_query_handle(SDK_SERIALIZED)
+        assert decode_query_handle(token) == (SDK_SERIALIZED, None)
+
+    def test_round_trip_with_destination(self) -> None:
+        dest = {"link": "s3", "bucket": "b", "path": "p", "format": "json"}
+        token = encode_query_handle(SDK_SERIALIZED, dest)
+        assert decode_query_handle(token) == (SDK_SERIALIZED, dest)
+
+    def test_token_is_url_safe_and_unpadded(self) -> None:
+        token = encode_query_handle(SDK_SERIALIZED)
+        assert "=" not in token and "+" not in token and "/" not in token
+
+    @pytest.mark.parametrize(
+        "token",
+        [
+            "",
+            "not base64 !!",
+            "e30",  # {} — no handle
+            "WzFd",  # [1] — not an object
+            # A handle from before the tools were stateless: a bare uuid hex.
+            "0f3b9c1e2d4a4b6c8e0f1a2b3c4d5e6f",
+        ],
+    )
+    def test_rejects_malformed(self, token: str) -> None:
+        with pytest.raises(InvalidQueryHandleError):
+            decode_query_handle(token)
+
+
+def _token_with_handle(handle) -> str:
+    return encode_query_handle(json.dumps({"requestID": "r1", "handle": handle}))
+
+
+class TestHandlePathIsConfinedToTheStatusEndpoint:
+    """The SDK sends status requests to the token's handle path, with this
+    server's credentials, so a crafted token must not reach other endpoints."""
+
+    @pytest.mark.parametrize(
+        "handle",
+        [
+            "/api/v1/request/status/b6734360-15e7-4e9d-ba6d-28e304925975/5-0",
+            "/api/v1/request/status/req-1/h",
+        ],
+    )
+    def test_real_handles_are_accepted(self, handle) -> None:
+        sdk_part, _ = decode_query_handle(_token_with_handle(handle))
+        assert json.loads(sdk_part)["handle"] == handle
+
+    @pytest.mark.parametrize(
+        "handle",
+        [
+            "/pools/default",  # another endpoint on the same host
+            "/api/v1/request/result/r1/h",  # right prefix, not the status path
+            "/api/v1/request/status",  # no id
+            "/api/v1/request/status/",  # empty segment
+            "/api/v1/request/status//r1",  # empty segment
+            # The HTTP client resolves dot segments, escaping the prefix.
+            "/api/v1/request/status/../../../pools/default",
+            "/api/v1/request/status/./r1",
+            "/api/v1/request/status/%2e%2e/%2e%2e/pools",  # encoded dots
+            "/api/v1/request/status/r1?x=1",
+            "/api/v1/request/status/r1#frag",
+            "http://evil.example/api/v1/request/status/r1",
+            "api/v1/request/status/r1",  # relative
+            "",
+            None,
+            42,
+        ],
+    )
+    def test_other_paths_are_rejected(self, handle) -> None:
+        with pytest.raises(InvalidQueryHandleError):
+            decode_query_handle(_token_with_handle(handle))
+
+    def test_sdk_part_that_is_not_an_object_is_rejected(self) -> None:
+        with pytest.raises(InvalidQueryHandleError):
+            decode_query_handle(encode_query_handle('["/api/v1/request/status/r1"]'))
+
+    def test_rejected_before_any_request_is_sent(self) -> None:
+        ctx, _ = make_operational_insights_ctx(read_only_mode=False)
+        token = _token_with_handle("/pools/default")
+        with patch(f"{_MODULE}._restore_handle") as restore:
+            result = operational_insights_get_async_query_results(ctx, token)
+        restore.assert_not_called()
+        assert result["error"].startswith("Invalid query_handle")
+
+
+class TestRealSdkHandle:
+    """The real SDK, no network: serialize -> our token -> rebuild."""
+
+    @pytest.fixture
+    def cluster(self):
+        # Never connects: create_instance and from_serialized make no request.
+        cluster = Cluster.create_instance(
+            "http://127.0.0.1:1", Credential.from_username_and_password("u", "p")
+        )
+        yield cluster
+        cluster.shutdown()
+
+    def test_restored_handle_reserializes_identically(self, cluster) -> None:
+        sdk_part, _ = decode_query_handle(encode_query_handle(SDK_SERIALIZED))
+        handle = query._restore_handle(cluster, sdk_part)
+        assert json.loads(handle.to_serialized()) == json.loads(SDK_SERIALIZED)
+
+    def test_sdk_rejection_becomes_invalid_handle(self, cluster) -> None:
+        with pytest.raises(InvalidQueryHandleError):
+            query._restore_handle(cluster, '{"requestID": ""}')
+
+
+# --------------------------------------------------------------------------
+# run
+# --------------------------------------------------------------------------
 
 
 class TestRunQueryAsync:
-    def test_returns_handle_token(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
+    def test_token_wraps_the_sdk_serialization(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
 
         cluster.start_query.assert_called_once_with("SELECT 1 AS one")
-        assert registry.get(token).handle is handle
-        assert registry.count() == 1
+        assert decode_query_handle(token) == (SDK_SERIALIZED, None)
 
-    def test_returns_error_envelope_on_sdk_error(self) -> None:
-        ctx, cluster, registry = _make_ctx()
+    def test_read_only_mode_sends_start_query_options(self) -> None:
+        """start_query only honours StartQueryOptions; a QueryOptions is sent as a positional arg."""
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=True)
+        _start(ctx, cluster)
+
+        args, _ = cluster.start_query.call_args
+        assert isinstance(args[1], StartQueryOptions)
+        assert not isinstance(args[1], QueryOptions)
+        assert args[1]["readonly"] is True
+
+    def test_token_without_write_scope_sends_readonly(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        cluster.start_query.return_value.to_serialized.return_value = SDK_SERIALIZED
+        token = MagicMock(scopes=[SCOPE_READ])
+        with patch(f"{_MODULE}.get_access_token", return_value=token):
+            operational_insights_run_query_async(ctx, "SELECT 1")
+
+        args, _ = cluster.start_query.call_args
+        assert isinstance(args[1], StartQueryOptions)
+
+    def test_write_scope_and_mode_off_sends_no_options(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        cluster.start_query.return_value.to_serialized.return_value = SDK_SERIALIZED
+        token = MagicMock(scopes=[SCOPE_READ, SCOPE_WRITE])
+        with patch(f"{_MODULE}.get_access_token", return_value=token):
+            operational_insights_run_query_async(ctx, "SELECT 1")
+
+        cluster.start_query.assert_called_once_with("SELECT 1")
+
+    def test_copy_to_blocked_in_read_only_mode(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=True)
+        with patch(f"{_MODULE}.get_access_token", return_value=None):
+            result = operational_insights_run_query_async(
+                ctx,
+                "SELECT 1",
+                copy_to_link="s3",
+                copy_to_bucket="b",
+                copy_to_path="p",
+            )
+        assert result["success"] is False
+        assert "COPY ... TO is blocked" in result["error"]
+        cluster.start_query.assert_not_called()
+
+    def test_export_destination_travels_in_the_token(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(
+            ctx,
+            cluster,
+            "SELECT 1",
+            copy_to_link="s3",
+            copy_to_bucket="b",
+            copy_to_path="p",
+        )
+        _, dest = decode_query_handle(token)
+        assert dest == {"link": "s3", "bucket": "b", "path": "p", "format": "json"}
+
+    def test_sdk_error_is_an_envelope(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
         cluster.start_query.side_effect = Exception("syntax error")
-
-        with patch(
-            "cb_mcp.tools.operational_insights.query.get_access_token",
-            return_value=None,
-        ):
+        with patch(f"{_MODULE}.get_access_token", return_value=None):
             result = operational_insights_run_query_async(ctx, "SELECT bad(")
-
         assert result == {
             "success": False,
             "error": "syntax error",
             "statement": "SELECT bad(",
         }
-        assert registry.count() == 0
 
-    def test_passes_readonly_true_under_read_only_mode(self) -> None:
-        ctx, cluster, _ = _make_ctx(read_only_mode=True)
-        cluster.start_query.return_value = MagicMock()
-
-        with patch(
-            "cb_mcp.tools.operational_insights.query.get_access_token",
-            return_value=None,
-        ):
-            operational_insights_run_query_async(ctx, "SELECT 1 AS one")
-
-        args, _kwargs = cluster.start_query.call_args
-        assert args[0] == "SELECT 1 AS one"
-        assert args[1]["readonly"] is True
-
-    def test_does_not_pass_readonly_when_mode_off_and_no_token(self) -> None:
-        ctx, cluster, _ = _make_ctx(read_only_mode=False)
-        cluster.start_query.return_value = MagicMock()
-
-        with patch(
-            "cb_mcp.tools.operational_insights.query.get_access_token",
-            return_value=None,
-        ):
-            operational_insights_run_query_async(ctx, "SELECT 1 AS one")
-
-        cluster.start_query.assert_called_once_with("SELECT 1 AS one")
-
-    def test_passes_readonly_true_for_a_read_only_token(self) -> None:
-        ctx, cluster, _ = _make_ctx(read_only_mode=False)
-        cluster.start_query.return_value = MagicMock()
-        token = SimpleNamespace(scopes=[SCOPE_READ])
-
-        with patch(
-            "cb_mcp.tools.operational_insights.query.get_access_token",
-            return_value=token,
-        ):
-            operational_insights_run_query_async(ctx, "SELECT 1 AS one")
-
-        args, _ = cluster.start_query.call_args
-        assert args[1]["readonly"] is True
-
-    def test_does_not_pass_readonly_for_a_write_token(self) -> None:
-        ctx, cluster, _ = _make_ctx(read_only_mode=False)
-        cluster.start_query.return_value = MagicMock()
-        token = SimpleNamespace(scopes=[SCOPE_READ, SCOPE_WRITE])
-
-        with patch(
-            "cb_mcp.tools.operational_insights.query.get_access_token",
-            return_value=token,
-        ):
-            operational_insights_run_query_async(ctx, "SELECT 1 AS one")
-
-        cluster.start_query.assert_called_once_with("SELECT 1 AS one")
-
-
-class TestRunQueryAsyncBlocksCopyToUnderReadOnly:
-    def test_blocked_under_read_only_mode(self) -> None:
-        ctx, cluster, _ = _make_ctx(read_only_mode=True)
-
-        with patch(
-            "cb_mcp.tools.operational_insights.query.get_access_token",
-            return_value=None,
-        ):
-            result = operational_insights_run_query_async(
-                ctx, "COPY ds TO 's3://bucket/path'"
-            )
-
+    def test_start_timeout_is_reported_as_timed_out(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        cluster.start_query.side_effect = OperationalInsightsTimeoutError()
+        with patch(f"{_MODULE}.get_access_token", return_value=None):
+            result = operational_insights_run_query_async(ctx, "SELECT 1")
         assert result["success"] is False
-        assert "COPY" in result["error"]
-        cluster.start_query.assert_not_called()
+        assert result["timed_out"] is True
 
-    def test_allowed_in_write_mode(self) -> None:
-        ctx, cluster, _ = _make_ctx(read_only_mode=False)
-        cluster.start_query.return_value = MagicMock()
 
+# --------------------------------------------------------------------------
+# get results
+# --------------------------------------------------------------------------
+
+
+class TestGetResults:
+    def test_not_ready(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        with patch(f"{_MODULE}._restore_handle", return_value=_restored(False)):
+            result = operational_insights_get_async_query_results(ctx, token)
+        assert result["success"] is True
+        assert result["ready"] is False
+
+    def test_rebuilds_from_token_on_the_requests_cluster(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
         with patch(
-            "cb_mcp.tools.operational_insights.query.get_access_token",
-            return_value=None,
+            f"{_MODULE}._restore_handle", return_value=_restored(False)
+        ) as restore:
+            operational_insights_get_async_query_results(ctx, token)
+        restore.assert_called_once_with(cluster, SDK_SERIALIZED)
+
+    def test_works_on_a_fresh_context(self) -> None:
+        """A token from one provider works on another: no state is carried over."""
+        ctx_a, cluster_a = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx_a, cluster_a)
+        ctx_b, cluster_b = make_operational_insights_ctx(read_only_mode=False)
+        with patch(
+            f"{_MODULE}._restore_handle", return_value=_restored(True, [{"a": 1}])
+        ) as restore:
+            result = operational_insights_get_async_query_results(ctx_b, token)
+        restore.assert_called_once_with(cluster_b, SDK_SERIALIZED)
+        assert result["rows"] == [{"a": 1}]
+
+    def test_ready_returns_rows_and_metadata(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        with patch(
+            f"{_MODULE}._restore_handle",
+            return_value=_restored(True, [{"one": 1}]),
         ):
-            result = operational_insights_run_query_async(
-                ctx, "COPY ds TO 's3://bucket/path'"
-            )
-
+            result = operational_insights_get_async_query_results(ctx, token)
         assert result["success"] is True
-        cluster.start_query.assert_called_once_with("COPY ds TO 's3://bucket/path'")
-
-
-class TestGetAsyncQueryResults:
-    """This tool does double duty: it reports readiness AND returns rows, so
-    there is no separate status tool to check first."""
-
-    def test_fetches_rows_and_metadata_and_keeps_token(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        status.result_handle.return_value.fetch_results.return_value = _make_result(
-            [{"one": 1}]
-        )
-
-        result = operational_insights_get_async_query_results(ctx, token)
-
-        assert result["success"] is True
+        assert result["ready"] is True
         assert result["rows"] == [{"one": 1}]
         assert result["row_count"] == 1
-        assert result["metadata"] == {
-            "warnings": [],
-            "metrics": {
-                "elapsed_time_ms": 12.5,
-                "execution_time_ms": 3.0,
-                "result_count": 1,
-                "result_size": 42,
-                "processed_objects": 7,
-            },
-        }
-        # The server does not free buffers on fetch, so the token stays
-        # valid for a re-fetch or an explicit discard.
-        assert registry.count() == 1
+        assert result["metadata"]["metrics"]["elapsed_time_ms"] == 12.5
 
-    def test_checks_status_before_every_fetch(self) -> None:
-        """Readiness is re-derived on each call -- nothing is cached."""
-        ctx, cluster, _ = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        status.result_handle.return_value.fetch_results.return_value = _make_result(
-            [{"two": 2}]
+    def test_export_reports_destination(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(
+            ctx,
+            cluster,
+            "SELECT 1",
+            copy_to_link="s3",
+            copy_to_bucket="b",
+            copy_to_path="p",
         )
+        with patch(f"{_MODULE}._restore_handle", return_value=_restored(True, [])):
+            result = operational_insights_get_async_query_results(ctx, token)
+        assert result["exported"] is True
+        assert result["destination"]["bucket"] == "b"
+        assert result["row_count"] == 0
 
-        operational_insights_get_async_query_results(ctx, token)
-        operational_insights_get_async_query_results(ctx, token)
-
-        assert handle.fetch_status.call_count == 2
-
-    def test_reports_not_ready_and_keeps_the_handle(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        handle.fetch_status.return_value.results_ready.return_value = False
-
-        result = operational_insights_get_async_query_results(ctx, token)
-
-        assert result["success"] is True
-        assert result["ready"] is False
-        assert "rows" not in result
-        # The query stays tracked so it can be checked again later.
-        assert registry.count() == 1
-
-    def test_unknown_token_returns_error_envelope(self) -> None:
-        ctx, _, _ = _make_ctx()
-
+    def test_malformed_token(self) -> None:
+        ctx, _ = make_operational_insights_ctx(read_only_mode=False)
         result = operational_insights_get_async_query_results(ctx, "nope")
-
         assert result["success"] is False
-        assert "nope" in result["error"]
-        assert result["query_handle"] == "nope"
+        assert result["error"].startswith("Invalid query_handle 'nope'")
 
-    def test_can_be_fetched_twice(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        status.result_handle.return_value.fetch_results.return_value = _make_result(
-            [{"one": 1}]
+    def test_query_gone_on_server(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = MagicMock()
+        handle.fetch_status.side_effect = QueryNotFoundError()
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_get_async_query_results(ctx, token)
+        assert result["success"] is False
+        assert "no longer has this query" in result["error"]
+
+    def test_status_timeout(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = MagicMock()
+        handle.fetch_status.side_effect = OperationalInsightsTimeoutError()
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_get_async_query_results(ctx, token)
+        assert result["timed_out"] is True
+        assert "ready" not in result
+        assert "check the query status" in result["error"]
+
+    def test_fetch_uses_the_sdk_default_read_timeout(self) -> None:
+        """No options: the SDK's own read timeout applies."""
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True, [{"a": 1}])
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            operational_insights_get_async_query_results(ctx, token)
+        fetch = (
+            handle.fetch_status.return_value.result_handle.return_value.fetch_results
         )
+        fetch.assert_called_once_with()
 
-        first = operational_insights_get_async_query_results(ctx, token)
-        second = operational_insights_get_async_query_results(ctx, token)
+    def test_timeout_messages_name_no_setting(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        stalled = _restored(True)
+        fetched = stalled.fetch_status.return_value.result_handle.return_value
+        fetched.fetch_results.side_effect = OperationalInsightsTimeoutError()
+        slow_status = MagicMock()
+        slow_status.fetch_status.side_effect = OperationalInsightsTimeoutError()
+        for handle in (stalled, slow_status):
+            with patch(f"{_MODULE}._restore_handle", return_value=handle):
+                result = operational_insights_get_async_query_results(ctx, token)
+            text = result["error"] + result["suggestion"]
+            assert "CB_MCP_" not in text
+            assert "seconds" not in text
 
-        assert first["rows"] == [{"one": 1}]
-        assert second["rows"] == [{"one": 1}]
-        assert registry.count() == 1
+    def test_read_timeout_before_the_response_starts(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True)
+        fetched = handle.fetch_status.return_value.result_handle.return_value
+        fetched.fetch_results.side_effect = OperationalInsightsTimeoutError()
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_get_async_query_results(ctx, token)
+        assert result["ready"] is True
+        assert result["timed_out"] is True
+        assert "stopped sending" in result["error"]
 
-    def test_discard_after_fetch_releases_buffers(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        result_handle = status.result_handle.return_value
-        result_handle.fetch_results.return_value = _make_result([{"one": 1}])
+    def test_read_timeout_mid_stream(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True)
 
-        operational_insights_get_async_query_results(ctx, token)
-        result = operational_insights_discard_async_query_results(ctx, token)
+        def stalling_rows():
+            yield {"a": 1}
+            raise OperationalInsightsTimeoutError()
 
-        assert result["discarded"] is True
-        result_handle.discard_results.assert_called_once()
-        assert registry.count() == 0
+        fetched = handle.fetch_status.return_value.result_handle.return_value
+        fetched.fetch_results.return_value.rows.side_effect = stalling_rows
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_get_async_query_results(ctx, token)
+        assert result["ready"] is True
+        assert result["timed_out"] is True
+        assert "stopped sending" in result["error"]
 
-    def test_not_ready_returns_ready_false_without_evicting(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        handle.fetch_status.return_value.results_ready.return_value = False
 
-        result = operational_insights_get_async_query_results(ctx, token)
-
-        assert result["success"] is True
-        assert result["ready"] is False
-        assert "rows" not in result
-        # Still tracked, so the caller can poll and fetch later.
-        assert registry.count() == 1
+class TestGetResultsEdgeCases:
+    """Envelope behaviour unchanged from the earlier in-memory handle tools."""
 
     def test_partial_metadata_does_not_fail_the_fetch(self) -> None:
-        ctx, cluster, _ = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        result_obj = _make_result([{"one": 1}])
-        result_obj.metadata.side_effect = Exception("no metadata")
-        status.result_handle.return_value.fetch_results.return_value = result_obj
-
-        result = operational_insights_get_async_query_results(ctx, token)
-
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True, [{"one": 1}])
+        fetched = handle.fetch_status.return_value.result_handle.return_value
+        fetched.fetch_results.return_value.metadata.side_effect = Exception("none")
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_get_async_query_results(ctx, token)
         assert result["success"] is True
         assert result["rows"] == [{"one": 1}]
         assert result["metadata"] == {}
 
     def test_one_bad_metrics_field_does_not_lose_the_others(self) -> None:
-        ctx, cluster, _ = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        result_obj = _make_result([{"one": 1}])
-        result_obj.metadata.return_value.metrics.return_value.result_size.side_effect = Exception(
-            "not reported"
-        )
-        status.result_handle.return_value.fetch_results.return_value = result_obj
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True, [{"one": 1}])
+        fetched = handle.fetch_status.return_value.result_handle.return_value
+        metrics = fetched.fetch_results.return_value.metadata.return_value.metrics
+        metrics.return_value.result_size.side_effect = Exception("not reported")
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_get_async_query_results(ctx, token)
+        got = result["metadata"]["metrics"]
+        assert got["result_size"] is None
+        assert got["result_count"] == 1
+        assert got["elapsed_time_ms"] == 12.5
 
-        result = operational_insights_get_async_query_results(ctx, token)
-
-        assert result["success"] is True
-        metrics = result["metadata"]["metrics"]
-        assert metrics["result_size"] is None
-        # Every other field survives the one failed read.
-        assert metrics["result_count"] == 1
-        assert metrics["elapsed_time_ms"] == 12.5
-
-    def test_returns_error_envelope_on_fetch_error(self) -> None:
-        ctx, cluster, _ = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        status.result_handle.return_value.fetch_results.side_effect = Exception("boom")
-
-        result = operational_insights_get_async_query_results(ctx, token)
-
-        assert result == {
-            "success": False,
-            "error": "boom",
-            "query_handle": token,
-        }
-
-
-class TestAsyncQueryTimeouts:
-    """SDK timeouts become a message that says what timed out and which setting to change."""
-
-    def test_download_timeout_says_query_finished_and_names_setting(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        ctx.request_context.lifespan_context.settings = {
-            OPERATIONAL_INSIGHTS_ASYNC_QUERY_RESULT_TIMEOUT_KEY: 45
-        }
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        result = MagicMock()
-        result.rows.side_effect = OperationalInsightsTimeoutError(
-            message="Unable to complete iteration. Request timed out."
-        )
-        status.result_handle.return_value.fetch_results.return_value = result
-
-        out = operational_insights_get_async_query_results(ctx, token)
-
-        assert out["success"] is False
-        assert out["ready"] is True
-        assert out["timed_out"] is True
-        assert out["query_handle"] == token
-        assert "query finished successfully" in out["error"]
-        assert "45-second" in out["error"]
-        assert "Request timed out" not in out["error"]
-        assert TIMEOUT_ENV_VAR in out["suggestion"]
-        assert "currently 45 seconds" in out["suggestion"]
-        # The results are still on the server, so the token must survive.
-        registry.get(token)
-
-    def test_download_timeout_from_fetch_results_call(self) -> None:
-        ctx, cluster, _ = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        status.result_handle.return_value.fetch_results.side_effect = (
-            OperationalInsightsTimeoutError(message="Request timed out.")
-        )
-
-        out = operational_insights_get_async_query_results(ctx, token)
-
-        assert out["ready"] is True
-        assert out["timed_out"] is True
-        # No settings configured: the default is reported.
-        assert f"{DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT}-second" in out["error"]
-
-    def test_download_timeout_at_maximum_does_not_suggest_raising(self) -> None:
-        ctx, cluster, _ = _make_ctx()
-        ctx.request_context.lifespan_context.settings = {
-            OPERATIONAL_INSIGHTS_ASYNC_QUERY_RESULT_TIMEOUT_KEY: (
-                MAX_ASYNC_QUERY_RESULT_TIMEOUT
-            )
-        }
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        status.result_handle.return_value.fetch_results.side_effect = (
-            OperationalInsightsTimeoutError(message="Request timed out.")
-        )
-
-        out = operational_insights_get_async_query_results(ctx, token)
-
-        assert "already at its maximum" in out["suggestion"]
-        assert "can raise" not in out["suggestion"]
-
-    def test_error_fits_under_the_length_cap(self) -> None:
-        ctx, cluster, _ = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        status.result_handle.return_value.fetch_results.side_effect = (
-            OperationalInsightsTimeoutError(message="Request timed out.")
-        )
-
-        out = operational_insights_get_async_query_results(ctx, token)
-
-        assert not out["error"].endswith("[truncated]")
-
-    def test_status_timeout_is_not_reported_as_a_finished_query(self) -> None:
-        ctx, cluster, _ = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        handle.fetch_status.side_effect = OperationalInsightsTimeoutError(
-            message="Request timed out."
-        )
-
-        out = operational_insights_get_async_query_results(ctx, token)
-
-        assert out["success"] is False
-        assert out["timed_out"] is True
-        assert "ready" not in out
-        assert "check the query status" in out["error"]
-        assert TIMEOUT_ENV_VAR in out["suggestion"]
-
-    @pytest.mark.parametrize(
-        ("tool", "action"),
-        [
-            (operational_insights_discard_async_query_results, "discard the results"),
-            (operational_insights_cancel_async_query, "cancel the query"),
-        ],
-    )
-    def test_discard_and_cancel_timeouts(self, tool, action) -> None:
-        ctx, cluster, _ = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        handle.fetch_status.side_effect = OperationalInsightsTimeoutError(
-            message="Request timed out."
-        )
-
-        out = tool(ctx, token)
-
-        assert out["timed_out"] is True
-        assert action in out["error"]
-        assert out["query_handle"] == token
-
-    def test_start_timeout(self) -> None:
-        ctx, cluster, _ = _make_ctx()
-        cluster.start_query.side_effect = OperationalInsightsTimeoutError(
-            message="Request timed out."
-        )
+    def test_can_be_fetched_twice(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
         with patch(
-            "cb_mcp.tools.operational_insights.query.get_access_token",
-            return_value=None,
+            f"{_MODULE}._restore_handle", return_value=_restored(True, [{"a": 1}])
         ):
-            out = operational_insights_run_query_async(ctx, "SELECT 1")
+            first = operational_insights_get_async_query_results(ctx, token)
+            second = operational_insights_get_async_query_results(ctx, token)
+        assert first["rows"] == second["rows"] == [{"a": 1}]
 
-        assert out["timed_out"] is True
-        assert "start the query" in out["error"]
-        assert out["statement"] == "SELECT 1"
+    def test_fetch_error_is_an_envelope(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True)
+        fetched = handle.fetch_status.return_value.result_handle.return_value
+        fetched.fetch_results.side_effect = Exception("boom")
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_get_async_query_results(ctx, token)
+        assert result == {"success": False, "error": "boom", "query_handle": token}
 
-
-class TestDiscardAsyncQueryResults:
-    def test_discards_ready_results_and_evicts(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        result_handle = status.result_handle.return_value
-
-        result = operational_insights_discard_async_query_results(ctx, token)
-
-        assert result == {"success": True, "query_handle": token, "discarded": True}
-        result_handle.discard_results.assert_called_once()
-        assert registry.count() == 0
-
-    def test_not_ready_is_a_no_op_that_keeps_the_handle(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        handle.fetch_status.return_value.results_ready.return_value = False
-
-        result = operational_insights_discard_async_query_results(ctx, token)
-
-        assert result["success"] is True
-        assert result["discarded"] is False
-        # Reports readiness with the same field name the fetch tool uses, so
-        # a caller can tell "still running" from other discard failures.
-        assert result["ready"] is False
-        assert registry.count() == 1
-
-    def test_unknown_token_returns_error_envelope(self) -> None:
-        ctx, _, _ = _make_ctx()
-
-        result = operational_insights_discard_async_query_results(ctx, "nope")
-
-        assert result["success"] is False
-        assert "nope" in result["error"]
-
-
-class TestCancelAsyncQuery:
-    def test_cancels_running_query_and_evicts(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        handle.fetch_status.return_value.results_ready.return_value = False
-
-        result = operational_insights_cancel_async_query(ctx, token)
-
-        assert result == {"success": True, "query_handle": token, "cancelled": True}
-        handle.cancel.assert_called_once()
-        assert registry.count() == 0
-
-    def test_completed_query_is_not_cancelled_and_token_survives(self) -> None:
-        """The server 404s a cancel for a finished query and the SDK hides
-        it, so the tool checks status first rather than reporting a false
-        success."""
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-
-        result = operational_insights_cancel_async_query(ctx, token)
-
-        assert result["success"] is True
-        assert result["cancelled"] is False
-        assert "operational_insights_discard_async_query_results" in result["message"]
-        # cancel() must NOT have been attempted.
-        handle.cancel.assert_not_called()
-        # The entry survives so the discard the message recommends works.
-        assert registry.count() == 1
-
-    def test_discard_works_after_a_refused_cancel(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        status = handle.fetch_status.return_value
-        status.results_ready.return_value = True
-        result_handle = status.result_handle.return_value
-
-        operational_insights_cancel_async_query(ctx, token)
-        discarded = operational_insights_discard_async_query_results(ctx, token)
-
-        assert discarded["discarded"] is True
-        result_handle.discard_results.assert_called_once()
-        assert registry.count() == 0
-
-    def test_returns_error_envelope_on_status_error(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        handle.fetch_status.side_effect = Exception("status unavailable")
-
-        result = operational_insights_cancel_async_query(ctx, token)
-
-        assert result == {
-            "success": False,
-            "error": "status unavailable",
-            "query_handle": token,
-        }
-        assert registry.count() == 1
-
-    def test_returns_error_envelope_on_sdk_error(self) -> None:
-        ctx, cluster, registry = _make_ctx()
-        token, handle = _start(ctx, cluster)
-        handle.fetch_status.return_value.results_ready.return_value = False
-        handle.cancel.side_effect = Exception("already finished")
-
-        result = operational_insights_cancel_async_query(ctx, token)
-
-        assert result == {
-            "success": False,
-            "error": "already finished",
-            "query_handle": token,
-        }
-        # Cancel failed, so the handle is deliberately still tracked.
-        assert registry.count() == 1
-
-    def test_unknown_token_returns_error_envelope(self) -> None:
-        ctx, _, _ = _make_ctx()
-
-        result = operational_insights_cancel_async_query(ctx, "nope")
-
-        assert result["success"] is False
-        assert "nope" in result["error"]
-
-
-class TestQueryResultsRegistry:
-    def test_tokens_are_unique_per_registration(self) -> None:
-        registry = QueryResultsRegistry()
-
-        first = registry.register(MagicMock(), "SELECT 1")
-        second = registry.register(MagicMock(), "SELECT 2")
-
-        assert first != second
-        assert registry.count() == 2
-
-    def test_get_raises_for_unknown_token(self) -> None:
-        registry = QueryResultsRegistry()
-
-        with pytest.raises(UnknownHandleError):
-            registry.get("missing")
-
-    def test_unknown_handle_error_stringifies_without_quotes(self) -> None:
-        """DA-2354: the message must not inherit ``KeyError``'s repr quoting."""
-        registry = QueryResultsRegistry()
-
-        with pytest.raises(UnknownHandleError) as excinfo:
-            registry.get("missing")
-
-        assert str(excinfo.value) == excinfo.value.args[0]
-        assert not str(excinfo.value).startswith(("'", '"'))
-
-    def test_remove_is_idempotent(self) -> None:
-        registry = QueryResultsRegistry()
-        token = registry.register(MagicMock(), "SELECT 1")
-
-        registry.remove(token)
-        registry.remove(token)
-
-        assert registry.count() == 0
-
-    def test_clear_evicts_every_entry(self) -> None:
-        registry = QueryResultsRegistry()
-        registry.register(MagicMock(), "SELECT 1")
-        registry.register(MagicMock(), "SELECT 2")
-
-        registry.clear()
-
-        assert registry.count() == 0
-
-    def test_clear_on_empty_registry_is_a_no_op(self) -> None:
-        registry = QueryResultsRegistry()
-
-        registry.clear()  # must not raise
-
-        assert registry.count() == 0
+    def test_read_timeout_error_fits_under_the_length_cap(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True)
+        fetched = handle.fetch_status.return_value.result_handle.return_value
+        fetched.fetch_results.side_effect = OperationalInsightsTimeoutError()
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_get_async_query_results(ctx, token)
+        assert not result["error"].endswith("[truncated]")
 
 
 @pytest.mark.parametrize(
@@ -683,13 +498,156 @@ class TestQueryResultsRegistry:
         operational_insights_cancel_async_query,
     ],
 )
-def test_unknown_token_error_is_not_quoted(tool) -> None:
-    """DA-2354: every handle-taking tool reports the message unquoted."""
-    ctx, _, _ = _make_ctx()
-
-    error = tool(ctx, "bogus")["error"]
-
-    assert error == (
-        "Unknown query_handle 'bogus'. It may be invalid, already "
-        "discarded/cancelled, or created by a different server process."
+def test_cancelled_query_is_reported_plainly(tool) -> None:
+    """After a cancel the server reports error 23010 rather than a 404."""
+    ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+    token = _start(ctx, cluster)
+    handle = MagicMock()
+    handle.fetch_status.side_effect = QueryError(
+        23010, "Job JID:0.5 has been cancelled", "{'path': '/api/v1/...'}"
     )
+    with patch(f"{_MODULE}._restore_handle", return_value=handle):
+        result = tool(ctx, token)
+    assert result == {
+        "success": False,
+        "error": "The query was cancelled, so this query_handle can no longer be used.",
+        "query_handle": token,
+    }
+
+
+def test_other_server_errors_report_code_and_message_only() -> None:
+    """Not the QueryError repr, which carries the request path and addresses."""
+    ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+    cluster.start_query.side_effect = QueryError(
+        24045, "Cannot find dataset nope", "{'last_dispatched_to': '10.0.0.1'}"
+    )
+    with patch(f"{_MODULE}.get_access_token", return_value=None):
+        result = operational_insights_run_query_async(ctx, "SELECT * FROM nope")
+    assert result["error"] == "24045: Cannot find dataset nope"
+
+
+@pytest.mark.parametrize(
+    ("tool", "action"),
+    [
+        (operational_insights_discard_async_query_results, "discard the results"),
+        (operational_insights_cancel_async_query, "check the query status"),
+    ],
+)
+def test_status_timeout_in_discard_and_cancel(tool, action) -> None:
+    """Both check the status first, so a slow server times out there."""
+    ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+    token = _start(ctx, cluster)
+    handle = MagicMock()
+    handle.fetch_status.side_effect = OperationalInsightsTimeoutError()
+    with patch(f"{_MODULE}._restore_handle", return_value=handle):
+        result = tool(ctx, token)
+    assert result["success"] is False
+    assert result["timed_out"] is True
+
+
+def test_discard_request_timeout() -> None:
+    ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+    token = _start(ctx, cluster)
+    handle = _restored(True)
+    rh = handle.fetch_status.return_value.result_handle.return_value
+    rh.discard_results.side_effect = OperationalInsightsTimeoutError()
+    with patch(f"{_MODULE}._restore_handle", return_value=handle):
+        result = operational_insights_discard_async_query_results(ctx, token)
+    assert result["timed_out"] is True
+    assert "discard the results" in result["error"]
+
+
+def test_cancel_request_timeout() -> None:
+    ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+    token = _start(ctx, cluster)
+    handle = _restored(False)
+    handle.cancel.side_effect = OperationalInsightsTimeoutError()
+    with patch(f"{_MODULE}._restore_handle", return_value=handle):
+        result = operational_insights_cancel_async_query(ctx, token)
+    assert result["timed_out"] is True
+    assert "cancel the query" in result["error"]
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        operational_insights_get_async_query_results,
+        operational_insights_discard_async_query_results,
+        operational_insights_cancel_async_query,
+    ],
+)
+def test_malformed_token_is_rejected_by_every_follow_up_tool(tool) -> None:
+    ctx, _ = make_operational_insights_ctx(read_only_mode=False)
+    result = tool(ctx, "nope")
+    assert result == {
+        "success": False,
+        "error": (
+            "Invalid query_handle 'nope'. Pass the query_handle returned by "
+            "operational_insights_run_query_async unchanged."
+        ),
+        "query_handle": "nope",
+    }
+    # Rejected while decoding, before any cluster is resolved.
+    provider = ctx.request_context.lifespan_context.cluster_provider
+    provider.get_cluster.assert_not_called()
+
+
+# --------------------------------------------------------------------------
+# discard / cancel
+# --------------------------------------------------------------------------
+
+
+class TestDiscard:
+    def test_discards_when_ready(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True)
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_discard_async_query_results(ctx, token)
+        assert result == {"success": True, "query_handle": token, "discarded": True}
+        handle.fetch_status.return_value.result_handle.return_value.discard_results.assert_called_once()
+
+    def test_not_ready(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        with patch(f"{_MODULE}._restore_handle", return_value=_restored(False)):
+            result = operational_insights_discard_async_query_results(ctx, token)
+        assert result["discarded"] is False
+        assert result["ready"] is False
+
+    def test_reuse_after_discard_is_reported_by_the_server(self) -> None:
+        """Discard cannot invalidate the token: a second use gets the server's 404."""
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        gone = MagicMock()
+        gone.fetch_status.side_effect = QueryNotFoundError()
+        with patch(f"{_MODULE}._restore_handle", return_value=gone):
+            result = operational_insights_discard_async_query_results(ctx, token)
+        assert result["success"] is False
+        assert "no longer has this query" in result["error"]
+
+
+class TestCancel:
+    def test_cancels_running_query(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(False)
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_cancel_async_query(ctx, token)
+        assert result == {"success": True, "query_handle": token, "cancelled": True}
+        handle.cancel.assert_called_once()
+
+    def test_completed_query_is_not_cancelled(self) -> None:
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        token = _start(ctx, cluster)
+        handle = _restored(True)
+        with patch(f"{_MODULE}._restore_handle", return_value=handle):
+            result = operational_insights_cancel_async_query(ctx, token)
+        assert result["cancelled"] is False
+        handle.cancel.assert_not_called()
+
+    def test_malformed_token(self) -> None:
+        ctx, _ = make_operational_insights_ctx(read_only_mode=False)
+        result = operational_insights_cancel_async_query(ctx, "nope")
+        assert result["success"] is False
+        assert result["error"].startswith("Invalid query_handle")

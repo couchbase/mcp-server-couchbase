@@ -1,11 +1,11 @@
 """Accessors that narrow the shared provider to this server's contract.
 
 ``cb_mcp.utils.context.get_cluster_provider`` returns a
-``ProviderLifecycle`` — only what the shared machinery calls. Both functions
-here do the same two things: fail loudly if the lifespan never populated the
+``ProviderLifecycle`` — only what the shared machinery calls. The accessor
+here does two things: fail loudly if the lifespan never populated the
 provider, then narrow to ``OperationalInsightsProvider`` so this server's
-extra members (``get_cluster``'s Operational Insights ``Cluster``, and ``handle_registry``)
-are named by a contract rather than reached for and hoped about.
+extra member (``get_cluster``'s Operational Insights ``Cluster``) is named by
+a contract rather than reached for and hoped about.
 """
 
 from __future__ import annotations
@@ -19,8 +19,6 @@ from .contracts import OperationalInsightsProvider
 
 if TYPE_CHECKING:
     from couchbase_operational_insights.cluster import Cluster
-
-    from .handle_registry import QueryResultsRegistry
 
 _PROVIDER_MISSING = (
     "Cluster provider not initialized. "
@@ -52,14 +50,3 @@ def get_operational_insights_cluster(ctx: Context) -> Cluster:
     to share the name.
     """
     return _provider(ctx).get_cluster(ctx)
-
-
-def get_operational_insights_handle_registry(ctx: Context) -> QueryResultsRegistry:
-    """Return the Operational Insights async-query handle registry.
-
-    The registry lives on the provider, not the shared ``AppContext`` (see
-    ``handle_registry.py`` for why), which is why this server needs a
-    provider protocol of its own rather than a parameterized
-    ``ClusterProvider``.
-    """
-    return _provider(ctx).handle_registry

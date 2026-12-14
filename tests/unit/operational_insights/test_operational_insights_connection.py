@@ -7,31 +7,23 @@ validation errors each path can raise.
 """
 
 import logging
-from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from cb_mcp.servers.operational_insights.constants import (
-    DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT,
-)
 from cb_mcp.utils.operational_insights.connection import (
     connect_to_operational_insights_cluster,
 )
 
 
-def _assert_handle_request_timeout(
-    options, seconds: int = DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT
-) -> None:
-    """The cluster must be created with the configured handle_request_timeout.
+def _assert_sdk_default_timeouts(options) -> None:
+    """No timeouts are set, so the SDK's defaults apply.
 
-    The SDK default (10s) is a deadline on the whole of fetch_results(), row
-    stream included, so leaving it in place makes any async result that takes
-    longer than that to download unfetchable.
+    A results fetch is bounded by the SDK's per-read ``read_timeout`` with no
+    overall deadline; overriding ``handle_request_timeout`` would only change
+    the start/status/discard/cancel requests.
     """
-    assert options["timeout_options"]["handle_request_timeout"] == timedelta(
-        seconds=seconds
-    )
+    assert "timeout_options" not in options
 
 
 class TestOperationalInsightsConnectionModule:
@@ -61,7 +53,7 @@ class TestOperationalInsightsConnectionModule:
             mock_create.assert_called_once()
             endpoint, credential, options = mock_create.call_args.args
             assert (endpoint, credential) == ("http://localhost:8095", "cred")
-            _assert_handle_request_timeout(options)
+            _assert_sdk_default_timeouts(options)
             assert "security_options" not in options
             assert result is mock_cluster
             assert "Using username/password authentication" in caplog.text
@@ -99,7 +91,7 @@ class TestOperationalInsightsConnectionModule:
             mock_create.assert_called_once()
             endpoint, credential, options = mock_create.call_args.args
             assert (endpoint, credential) == ("https://host:18095", "cert-cred")
-            _assert_handle_request_timeout(options)
+            _assert_sdk_default_timeouts(options)
             assert result is mock_cluster
             assert "Using client certificate authentication" in caplog.text
 
@@ -159,28 +151,8 @@ class TestOperationalInsightsConnectionModule:
             )
             endpoint, _credential, options = mock_create.call_args.args
             assert endpoint == "http://localhost:8095"
-            # The CA path must not displace the timeout: both ride on one
-            # ClusterOptions.
             assert options["security_options"] == "sec-opts"
-            _assert_handle_request_timeout(options)
-
-    def test_handle_request_timeout_is_configurable(self) -> None:
-        with (
-            patch("cb_mcp.utils.operational_insights.connection.Credential"),
-            patch(
-                "cb_mcp.utils.operational_insights.connection.Cluster.create_instance",
-                return_value=MagicMock(),
-            ) as mock_create,
-        ):
-            connect_to_operational_insights_cluster(
-                "http://localhost:8095",
-                "Administrator",
-                "hunter2",
-                handle_request_timeout_seconds=120,
-            )
-
-            _endpoint, _credential, options = mock_create.call_args.args
-            _assert_handle_request_timeout(options, seconds=120)
+            _assert_sdk_default_timeouts(options)
 
     def test_missing_connection_string_raises(self) -> None:
         with pytest.raises(ValueError, match="connection_string"):

@@ -11,6 +11,7 @@ What these pin down, in order of what it would cost to get wrong:
    ``COPY ... TO``, since it is one.
 """
 
+import json
 from unittest.mock import patch
 
 import pytest
@@ -24,6 +25,7 @@ from cb_mcp.tools.operational_insights.query import (
     operational_insights_run_query_sync,
 )
 
+_QUERY = "cb_mcp.tools.operational_insights.query"
 STATEMENT = "SELECT a.name, a.country FROM `travel-sample`.inventory.airline a LIMIT 10"
 DESTINATION = {
     "copy_to_link": "s3TestLink",
@@ -277,6 +279,18 @@ class TestExportUnderReadOnlyMode:
         cluster.start_query.assert_not_called()
 
 
+#: What ``BlockingQueryHandle.to_serialized()`` returns: JSON, opaque to us.
+SDK_SERIALIZED = json.dumps(
+    {"requestID": "r1", "handle": "/api/v1/request/status/r1/h"}
+)
+
+
+def _started(cluster):
+    """Make ``start_query`` return a handle that serializes like the SDK's."""
+    cluster.start_query.return_value.to_serialized.return_value = SDK_SERIALIZED
+    return cluster.start_query.return_value
+
+
 class TestRunQueryAsyncExport:
     def _run(self, ctx, **kwargs):
         with patch(
@@ -286,7 +300,8 @@ class TestRunQueryAsyncExport:
             return operational_insights_run_query_async(ctx, STATEMENT, **kwargs)
 
     def test_export_returns_handle_and_destination(self) -> None:
-        ctx, _cluster = make_operational_insights_ctx(read_only_mode=False)
+        ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        _started(cluster)
 
         result = self._run(ctx, **DESTINATION)
 
@@ -298,6 +313,7 @@ class TestRunQueryAsyncExport:
 
     def test_export_starts_the_wrapped_statement(self) -> None:
         ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        _started(cluster)
 
         self._run(ctx, **DESTINATION)
 
@@ -307,6 +323,7 @@ class TestRunQueryAsyncExport:
 
     def test_without_copy_args_the_statement_is_unchanged(self) -> None:
         ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        _started(cluster)
 
         result = self._run(ctx)
 
@@ -319,13 +336,17 @@ class TestAsyncExportCompletion:
 
     A completed export returns zero rows, which on its own is
     indistinguishable from "the query matched nothing". These pin the fix:
-    the destination travels on the registry entry so the completion response
-    can name it.
+    the destination travels in the query_handle token so the completion
+    response can name it.
+
+    The handle a follow-up call rebuilds from the token is substituted via
+    ``_restore_handle``, since the SDK only rebuilds onto a real ``Cluster``.
     """
 
     def _finished_export(self):
         """Submit an export and force its handle to report results ready."""
         ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        handle = _started(cluster)
         with patch(
             "cb_mcp.tools.operational_insights.query.get_access_token",
             return_value=None,
@@ -334,18 +355,21 @@ class TestAsyncExportCompletion:
                 ctx, STATEMENT, **DESTINATION
             )
 
-        handle = cluster.start_query.return_value
         status = handle.fetch_status.return_value
         status.results_ready.return_value = True
         result = status.result_handle.return_value.fetch_results.return_value
         result.rows.side_effect = lambda: iter([])
         result.get_all_rows.return_value = []
-        return ctx, submitted["query_handle"]
+        return ctx, submitted["query_handle"], handle
+
+    def _get(self, ctx, token, handle):
+        with patch(f"{_QUERY}._restore_handle", return_value=handle):
+            return operational_insights_get_async_query_results(ctx, token)
 
     def test_completion_names_the_destination(self) -> None:
-        ctx, token = self._finished_export()
+        ctx, token, handle = self._finished_export()
 
-        done = operational_insights_get_async_query_results(ctx, token)
+        done = self._get(ctx, token, handle)
 
         assert done["ready"] is True
         assert done["exported"] is True
@@ -354,17 +378,17 @@ class TestAsyncExportCompletion:
 
     def test_completion_message_says_the_export_finished(self) -> None:
         """Without this the caller cannot tell an export from an empty result."""
-        ctx, token = self._finished_export()
+        ctx, token, handle = self._finished_export()
 
-        done = operational_insights_get_async_query_results(ctx, token)
+        done = self._get(ctx, token, handle)
 
         assert "Export complete" in done["message"]
         assert "copyto-test/run1" in done["message"]
 
     def test_completion_returns_no_rows(self) -> None:
-        ctx, token = self._finished_export()
+        ctx, token, handle = self._finished_export()
 
-        done = operational_insights_get_async_query_results(ctx, token)
+        done = self._get(ctx, token, handle)
 
         assert done["row_count"] == 0
         assert "rows" not in done
@@ -372,20 +396,19 @@ class TestAsyncExportCompletion:
     def test_non_export_completion_is_unchanged(self) -> None:
         """An ordinary async query must not grow export fields."""
         ctx, cluster = make_operational_insights_ctx(read_only_mode=False)
+        handle = _started(cluster)
         with patch(
             "cb_mcp.tools.operational_insights.query.get_access_token",
             return_value=None,
         ):
             submitted = operational_insights_run_query_async(ctx, STATEMENT)
 
-        status = cluster.start_query.return_value.fetch_status.return_value
+        status = handle.fetch_status.return_value
         status.results_ready.return_value = True
         result = status.result_handle.return_value.fetch_results.return_value
         result.rows.side_effect = lambda: iter([{"a": 1}])
 
-        done = operational_insights_get_async_query_results(
-            ctx, submitted["query_handle"]
-        )
+        done = self._get(ctx, submitted["query_handle"], handle)
 
         assert "exported" not in done
         assert "destination" not in done

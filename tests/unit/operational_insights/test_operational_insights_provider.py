@@ -46,23 +46,9 @@ def test_get_cluster_connects_lazily_and_caches():
         None,
         None,
         None,
-        handle_request_timeout_seconds=30,
     )
     assert first is cluster
     assert second is cluster
-
-
-def test_get_cluster_passes_the_configured_async_query_result_timeout():
-    provider = OperationalInsightsClusterProvider(
-        settings={**_SETTINGS, "operational_insights_async_query_result_timeout": 90}
-    )
-    with patch(
-        "providers.operational_insights.connect_to_operational_insights_cluster",
-        return_value=MagicMock(),
-    ) as connect:
-        provider.get_cluster(ctx=MagicMock())
-
-    assert connect.call_args.kwargs["handle_request_timeout_seconds"] == 90
 
 
 def test_close_calls_shutdown_not_close():
@@ -80,16 +66,6 @@ def test_close_before_connecting_is_a_no_op():
     provider.close()  # must not raise
 
 
-def test_close_clears_the_handle_registry():
-    provider, _ = _provider_with_cached_cluster()
-    provider.handle_registry.register(MagicMock(), "SELECT 1")
-    assert provider.handle_registry.count() == 1
-
-    provider.close()
-
-    assert provider.handle_registry.count() == 0
-
-
 def test_get_configuration_omits_secrets_and_reserved_keys():
     provider = OperationalInsightsClusterProvider(settings=_SETTINGS)
 
@@ -99,7 +75,6 @@ def test_get_configuration_omits_secrets_and_reserved_keys():
     assert config["username"] == "Administrator"
     assert config["password_configured"] is True
     assert "password" not in config
-    assert config["operational_insights_async_query_result_timeout"] == 30
     for reserved in (
         "read_only_mode",
         "disabled_tools",

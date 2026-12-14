@@ -62,8 +62,9 @@ TOOL_SET = ToolSet(
         operational_insights_explain_query,
         # operational_insights_run_query_sync/operational_insights_run_query_async can carry DDL/DML, so — like
         # run_sql_plus_plus_query on the operational server — write
-        # protection is enforced at runtime (QueryOptions(readonly=True)),
-        # not by omitting them here.
+        # protection is enforced at runtime (QueryOptions(readonly=True) for
+        # sync, StartQueryOptions(readonly=True) for async), not by omitting
+        # them here.
         operational_insights_run_query_sync,
         operational_insights_run_query_async,
         # Pure reads/cleanup of an already-gated handle — no runtime

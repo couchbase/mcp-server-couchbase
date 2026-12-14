@@ -249,8 +249,8 @@ def test_multi_worker_support_is_declared_as_expected():
     """
     expected = {
         "operational": True,
-        # Async query handles live in one process's QueryResultsRegistry.
-        "operational-insights": False,
+        # Async query handles are self-contained tokens, not process state.
+        "operational-insights": True,
     }
     assert {spec.id: spec.supports_multiple_workers for spec in ALL_SPECS} == expected
 

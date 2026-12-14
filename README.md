@@ -47,7 +47,7 @@ Full documentation: [docs.couchbase.com/mcp-server](https://docs.couchbase.com/m
 - **Safe by default** — write tools are not loaded and data-modifying queries are blocked unless you set `CB_MCP_READ_ONLY_MODE=false`; individual tools can also be disabled or gated behind user confirmation.
 - **Couchbase Server and Operational Insights** — the [operational server](#operational-server) connects to Couchbase Capella or a self-managed Couchbase Server cluster with the same configuration; the [Operational Insights server](#operational-insights-server) connects to self-managed Operational Insights clusters.
 - **RBAC-aware** — tool controls guide the LLM; the Couchbase user's role-based access control remains the authoritative security boundary.
-- **Production transports** — STDIO for local desktop clients, or Streamable HTTP with optional OAuth 2.1 (any JWKS-publishing IdP: Auth0, Okta, Keycloak, Entra, Cognito, …), health checks and audit logging for shared deployments. The operational server can also run [multiple workers](#multiple-workers) to use more CPU cores.
+- **Production transports** — STDIO for local desktop clients, or Streamable HTTP with optional OAuth 2.1 (any JWKS-publishing IdP: Auth0, Okta, Keycloak, Entra, Cognito, …), health checks and audit logging for shared deployments. Both servers can also run [multiple workers](#multiple-workers) to use more CPU cores.
 - **Any MCP client** — tested with Claude Desktop, Cursor, Windsurf, VS Code and JetBrains AI Assistant/Junie.
 
 Once connected, you can ask things like:
@@ -463,7 +463,6 @@ From source, use the [operational source configuration](#operational-quick-start
 | `CB_OPERATIONAL_INSIGHTS_CLIENT_KEY_PATH` | `--client-key-path` | Private key (PEM) for the client certificate. Leave unset for PKCS#12 |
 | `CB_OPERATIONAL_INSIGHTS_CLIENT_CERT_PASSWORD` | `--client-cert-password` | Password for an encrypted key or PKCS#12 bundle |
 | `CB_MCP_OPERATIONAL_INSIGHTS_QUERY_RESULT_MAX_SIZE` | `--operational-insights-query-result-max-size` | Maximum query result size **in bytes**. Unset means no limit. When set, reading stops at the budget and the response reports `truncated: true`; a row that would overrun it is not returned. Values above 4 MiB (4194304) are clamped to 4 MiB, with a warning on stderr at startup |
-| `CB_MCP_OPERATIONAL_INSIGHTS_ASYNC_QUERY_RESULT_TIMEOUT` | `--operational-insights-async-query-result-timeout` | Timeout **in seconds** for each async query request: starting the query, checking its status, fetching results, discarding and cancelling. For a fetch it covers the whole download, so a result that takes longer than this to read fails. Raise it for large results or slow links. Positive integer, default `30`, maximum `600`. Larger values are clamped to `600` with a warning; any other invalid value is logged as a warning and `30` is used |
 
 All [common configuration](#common-configuration) applies, with these differences from the operational server:
 
@@ -680,7 +679,7 @@ uvx couchbase-mcp-server operational --transport=http --host=0.0.0.0 \
 
 #### Multiple workers
 
-One process uses at most about one CPU core. `--workers N` (`CB_MCP_WORKERS`) runs N processes behind the same host and port; the number of available cores is a good starting point. Workers are supported by the operational server only. With more than one worker:
+One process uses at most about one CPU core. `--workers N` (`CB_MCP_WORKERS`) runs N processes behind the same host and port; the number of available cores is a good starting point. With more than one worker:
 
 - The `http` transport is required, and the server runs in stateless HTTP mode, because a client's requests can reach different workers. You can also set `--stateless-http=true` on a single worker, for example behind a load balancer without sticky sessions.
 - [Confirmation-required tools](#requiring-confirmation-elicitation) cannot be used.
@@ -698,7 +697,7 @@ You can run several server instances behind a load balancer. Each instance keeps
 - Without sticky sessions, a stateful instance rejects every request whose session was created on a different instance. Use stateless mode in that case.
 - Route on the `Mcp-Session-Id` header, not on cookies. Many MCP clients do not keep cookies.
 - If an instance restarts or fails over, its sessions and any pending confirmation prompts are lost. The client must start a new session.
-- **Operational Insights async queries** keep their `query_handle` in the memory of the instance that started the query, also in stateless mode. Polling, discarding or cancelling the query on a different instance returns `Unknown query_handle`. Use these tools with a single instance, or with sticky sessions so that all calls reach the instance that started the query. Stateless mode sends no `Mcp-Session-Id`, so it needs another affinity key, such as the client IP address.
+- **Operational Insights async queries** need no affinity: the `query_handle` carries everything needed to reach the query, so any instance or worker can poll, discard or cancel it, provided every instance connects as the same Operational Insights user (the cluster only serves a query to the user who started it).
 
 #### Health check
 

@@ -164,6 +164,20 @@ class TestMultipleWorkers:
         assert result.exit_code == 0, result.output
         assert cap["uvicorn_run"].call_args.kwargs["workers"] == 2
 
+    def test_operational_insights_runs_with_workers(self):
+        """Its async query handles are self-contained tokens, so any worker
+        can serve a follow-up call."""
+        result, cap = _invoke(
+            ["operational-insights", "--transport", "http", "--workers", "2"]
+        )
+        assert result.exit_code == 0, result.output
+        cap["run_app"].assert_not_called()
+        assert cap["uvicorn_run"].call_args.kwargs["workers"] == 2
+        server_id, _ = decode_worker_config(
+            os.environ[mcp_server.WORKER_CONFIG_ENV_VAR]
+        )
+        assert server_id == "operational-insights"
+
 
 class TestUsageErrors:
     """Each of these must fail before anything is served."""
@@ -190,16 +204,6 @@ class TestUsageErrors:
                 ],
                 "upsert_document_by_id",
             ),
-            (
-                [
-                    "operational-insights",
-                    "--transport",
-                    "http",
-                    "--workers",
-                    "2",
-                ],
-                "operational-insights",
-            ),
             (["--transport", "http", "--workers", "0"], "0"),
         ],
         ids=[
@@ -207,7 +211,6 @@ class TestUsageErrors:
             "workers-stateful",
             "sse-stateless",
             "confirmation-stateless",
-            "oi-workers",
             "zero-workers",
         ],
     )

@@ -17,44 +17,59 @@ there is no separate status tool.
 Design notes (kept out of the tool docstrings, which are sent to the model as
 tool descriptions and are deliberately short):
 
-* The live SDK handle objects hold an HTTP client and a thread pool, so they
-  cannot be serialized to the client. They stay in a server-side
-  ``QueryResultsRegistry``, referenced by an opaque ``query_handle`` token. See
-  ``utils/operational_insights/handle_registry.py`` for the design and its
-  single-process caveat.
-* Fetching results does NOT free them: the server serves the same buffers on
-  repeated fetches. So a token stays valid after ``operational_insights_get_async_query_results``;
-  only discard and cancel evict it. Callers that never discard leave buffers
-  allocated until the server times them out.
+* **No server-side state.** The SDK serializes a ``BlockingQueryHandle``
+  (``to_serialized()``) and rebuilds it on any ``Cluster``
+  (``BlockingQueryHandle.from_serialized``) without a network call. The
+  ``query_handle`` returned to the client therefore *carries* the query,
+  wrapped in our own token (see :func:`encode_query_handle`). It survives a
+  restart or a reconnect and works on any worker process, which is why this
+  server supports ``--workers``.
+* **Fetching results does NOT free them**: the server serves the same buffers
+  on repeated fetches, so a token stays valid after
+  ``operational_insights_get_async_query_results``. Discard and cancel cannot
+  invalidate a token on our side; using it again asks the server. After a
+  discard or expiry it answers 404 (``QueryNotFoundError``, reported as an
+  unknown handle); after a cancel it reports the query as cancelled
+  (``QueryError`` 23010). Callers that never discard leave buffers allocated
+  until the server times them out.
+* **Read-only goes in ``StartQueryOptions``.** ``start_query`` only
+  recognises ``StartQueryOptions``; a ``QueryOptions`` passed to it is sent as
+  a positional query parameter (``"args": [{"readonly": true}]``) and the
+  query runs unrestricted.
+* **Timeouts are the SDK's own.** A fetch is bounded by
+  ``FetchResultsOptions.read_timeout`` (SDK default 30s), which applies to
+  every wait for data: the start of the response and each gap in the stream.
+  There is deliberately no limit on the download as a whole, so a large
+  result that keeps flowing is never cut off. A read timeout is not retried
+  by the SDK; fetching again restarts the stream. The other handle requests
+  (start, status, discard, cancel) use the SDK's ``handle_request_timeout``.
+  This server sets neither.
 * Tools are plain ``def`` (not ``async def``): the SDK's handle calls are
   blocking, so they run on FastMCP's thread pool rather than blocking the
   event loop inside a coroutine.
 """
 
+import base64
+import binascii
+import json
 import logging
 import re
 from typing import Any
 
+from couchbase_operational_insights.errors import QueryError, QueryNotFoundError
 from couchbase_operational_insights.errors import (
     TimeoutError as OperationalInsightsTimeoutError,
 )
-from couchbase_operational_insights.options import QueryOptions
+from couchbase_operational_insights.options import QueryOptions, StartQueryOptions
+from couchbase_operational_insights.query_handle import BlockingQueryHandle
 from fastmcp import Context
 from fastmcp.server.dependencies import get_access_token
 
-from ...servers.operational_insights.cli import (
-    OPERATIONAL_INSIGHTS_ASYNC_QUERY_RESULT_TIMEOUT_KEY,
-)
 from ...servers.operational_insights.constants import (
-    DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT,
-    MAX_ASYNC_QUERY_RESULT_TIMEOUT,
     OPERATIONAL_INSIGHTS_LOGGER_NAMESPACE,
 )
 from ...utils.constants import SCOPE_WRITE
-from ...utils.operational_insights.context import (
-    get_operational_insights_cluster,
-    get_operational_insights_handle_registry,
-)
+from ...utils.operational_insights.context import get_operational_insights_cluster
 from ...utils.query_limits import (
     collect_rows_within_budget,
     max_query_result_size_for,
@@ -416,7 +431,7 @@ def operational_insights_explain_query(ctx: Context, statement: str) -> dict[str
         return tool_error(e, statement=statement)
 
 
-def _extract_metadata(result: Any, query_handle: str) -> dict[str, Any]:
+def _extract_metadata(result: Any) -> dict[str, Any]:
     """Convert a query result's metadata into a JSON-serializable dict.
 
     The SDK exposes metadata as objects behind accessor methods
@@ -434,9 +449,7 @@ def _extract_metadata(result: Any, query_handle: str) -> dict[str, Any]:
         try:
             return fn()
         except Exception as e:
-            logger.debug(
-                f"Metadata field {label!r} unavailable for {query_handle}: {e}"
-            )
+            logger.debug(f"Metadata field {label!r} unavailable: {e}")
             return None
 
     metadata: dict[str, Any] = {}
@@ -465,95 +478,207 @@ def _extract_metadata(result: Any, query_handle: str) -> dict[str, Any]:
     return metadata
 
 
-_TIMEOUT_ENV_VAR = "CB_MCP_OPERATIONAL_INSIGHTS_ASYNC_QUERY_RESULT_TIMEOUT"
+# --------------------------------------------------------------------------
+# Async queries: the query_handle token
+# --------------------------------------------------------------------------
+
+#: The only shape of ``handle`` path a token may carry: the server's status
+#: endpoint, as ``start_query`` returns it (``/api/v1/request/status/<id>/<n>``).
+#: The SDK sends the status request to whatever path the handle names, with
+#: this server's credentials, so an unchecked token could make it call any
+#: endpoint on the Operational Insights host. Each segment is restricted to
+#: URL-safe characters, which also rules out ``%``-escapes, ``?``, ``#`` and
+#: empty segments, and ``.``/``..`` segments are refused separately because
+#: the HTTP client resolves them (``/api/v1/request/status/../../../pools`` is
+#: sent as ``/api/pools``).
+_HANDLE_PATH = re.compile(r"/api/v1/request/status(?:/[A-Za-z0-9._~-]+)+")
 
 
-def _async_query_timeout_seconds(ctx: Context) -> int:
-    """The handle-request timeout this server was started with.
+class InvalidQueryHandleError(ValueError):
+    """The ``query_handle`` is not a token these tools produced."""
 
-    Read with ``getattr`` like ``max_query_result_size_for``: it only feeds an
-    error message, so an embedding host without a ``settings`` mapping gets the
-    default rather than a second failure on top of the timeout.
+
+def encode_query_handle(
+    sdk_serialized: str, destination: dict[str, Any] | None = None
+) -> str:
+    """Wrap the SDK's serialized handle, plus an export destination, as one token.
+
+    The result is base64url (unpadded) of ``{"h": <sdk>, "d": <dest>}``.
+    The SDK's string is kept whole and treated as opaque, as its docs ask:
+    the API is VOLATILE, and nesting it means a change to its contents never
+    changes this token's format.
+
+    ``destination`` rides along because a finished ``COPY ... TO`` returns
+    zero rows, and only the destination tells that apart from an empty
+    result.
+
+    The token is unsigned and acts as a bearer capability: anyone holding it
+    can check, fetch, discard or cancel the query with this server's
+    credentials, so it is never logged. Nothing in it is trusted on the way
+    back in: :func:`decode_query_handle` confines the handle path to the
+    status endpoint, and the destination only feeds response text.
     """
-    lifespan = getattr(getattr(ctx, "request_context", None), "lifespan_context", None)
-    settings = getattr(lifespan, "settings", None)
+    payload: dict[str, Any] = {"h": sdk_serialized}
+    if destination is not None:
+        payload["d"] = destination
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def decode_query_handle(token: str) -> tuple[str, dict[str, Any] | None]:
+    """Return ``(sdk_serialized, destination)``, or raise ``InvalidQueryHandleError``."""
     try:
-        return int(settings.get(OPERATIONAL_INSIGHTS_ASYNC_QUERY_RESULT_TIMEOUT_KEY))
-    except (AttributeError, TypeError, ValueError):
-        return DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        payload = json.loads(raw)
+    except (binascii.Error, ValueError, TypeError):
+        raise InvalidQueryHandleError(token) from None
+    if not isinstance(payload, dict):
+        raise InvalidQueryHandleError(token)
+    sdk_serialized = payload.get("h")
+    destination = payload.get("d")
+    if not isinstance(sdk_serialized, str) or not sdk_serialized:
+        raise InvalidQueryHandleError(token)
+    if destination is not None and not isinstance(destination, dict):
+        raise InvalidQueryHandleError(token)
+    if not _is_status_endpoint(sdk_serialized):
+        raise InvalidQueryHandleError(token)
+    return sdk_serialized, destination
 
 
-def _timeout_hint(seconds: int) -> str:
-    """The operator-facing half of a timeout message: which setting to change."""
-    if seconds >= MAX_ASYNC_QUERY_RESULT_TIMEOUT:
-        return (
-            f"The timeout is already at its maximum of "
-            f"{MAX_ASYNC_QUERY_RESULT_TIMEOUT} seconds "
-            f"({_TIMEOUT_ENV_VAR})."
-        )
-    return (
-        f"The server operator can raise this limit with {_TIMEOUT_ENV_VAR} "
-        f"(currently {seconds} seconds, maximum "
-        f"{MAX_ASYNC_QUERY_RESULT_TIMEOUT})."
-    )
+def _is_status_endpoint(sdk_serialized: str) -> bool:
+    """True if the SDK handle's ``handle`` path is a query status endpoint.
 
-
-def _handle_request_timeout_error(
-    ctx: Context, action: str, error: Exception, **fields: Any
-) -> dict[str, Any]:
-    """Failure envelope for a handle request that hit the SDK deadline.
-
-    The raw SDK text ("Request timed out.") reads the same as any other
-    failure, so the agent cannot tell a slow server from a broken query. Say
-    which request ran out of time and name the setting that bounds it.
-    ``timed_out`` lets a caller branch on it without parsing the message; the
-    remedy goes in ``suggestion`` so ``error`` stays under the length cap.
+    The one place the SDK's otherwise opaque serialization is looked into:
+    its ``handle`` becomes a request path, so it must be confined to the
+    status endpoint (see ``_HANDLE_PATH``). ``requestID`` needs no check: the
+    SDK only sends it as a form value, to a fixed cancel path.
     """
-    seconds = _async_query_timeout_seconds(ctx)
-    logger.warning(f"Async query {action} timed out after {seconds}s: {error}")
+    try:
+        handle = json.loads(sdk_serialized).get("handle")
+    except (ValueError, AttributeError):
+        return False
+    if not isinstance(handle, str) or not _HANDLE_PATH.fullmatch(handle):
+        return False
+    return not any(segment in (".", "..") for segment in handle.split("/"))
+
+
+def _restore_handle(cluster: Any, sdk_serialized: str) -> Any:
+    """Rebuild a live handle on ``cluster``. No network call.
+
+    A separate function so unit tests can substitute it: the SDK refuses
+    anything but a real ``Cluster``.
+    """
+    try:
+        return BlockingQueryHandle.from_serialized(cluster, sdk_serialized)
+    except ValueError:
+        # The SDK's own check of the requestID/handle it wrapped.
+        raise InvalidQueryHandleError(sdk_serialized) from None
+
+
+def _load(ctx: Context, query_handle: str) -> tuple[Any, dict[str, Any] | None]:
+    """Decode a token and rebuild its handle on this request's cluster."""
+    sdk_serialized, destination = decode_query_handle(query_handle)
+    cluster = get_operational_insights_cluster(ctx)
+    return _restore_handle(cluster, sdk_serialized), destination
+
+
+def _unknown_handle_error(query_handle: str, error: Exception) -> dict[str, Any]:
+    """The failure for a token that is malformed, or a query the server no longer has."""
+    if isinstance(error, InvalidQueryHandleError):
+        message = (
+            f"Invalid query_handle '{query_handle}'. Pass the query_handle "
+            "returned by operational_insights_run_query_async unchanged."
+        )
+    else:
+        message = (
+            f"Unknown query_handle '{query_handle}'. The server no longer has "
+            "this query: it was discarded, cancelled, or expired."
+        )
+    return tool_error(message, query_handle=query_handle)
+
+
+#: Server error code for a query that was cancelled. After a cancel the server
+#: does not forget the query (no 404): checking its status raises a
+#: ``QueryError`` with this code.
+_QUERY_CANCELLED_CODE = "23010"
+
+
+def _describe_error(error: Exception) -> Exception | str:
+    """The text to report for an SDK failure.
+
+    ``str()`` of the SDK's ``QueryError`` is its repr, a dump that includes the
+    request path and dispatch addresses; the server's own ``code: message`` is
+    what the agent needs. A cancelled query gets its own wording, as the
+    server's ("Job JID:0.5 has been cancelled") does not say what to do next.
+    """
+    if not isinstance(error, QueryError):
+        return error
+    if str(error.code) == _QUERY_CANCELLED_CODE:
+        return "The query was cancelled, so this query_handle can no longer be used."
+    return f"{error.code}: {error.server_message}"
+
+
+def _readonly_enforced(ctx: Context) -> bool:
+    """Read-only mode, or a token without the write scope.
+
+    Mirrors ``operational_insights_run_query_sync``: when no token is present
+    (stdio / OAuth disabled), only ``read_only_mode`` applies.
+    """
+    app_context = ctx.request_context.lifespan_context
+    token = get_access_token()
+    lacks_write_scope = token is not None and SCOPE_WRITE not in (token.scopes or [])
+    return bool(app_context.read_only_mode or lacks_write_scope)
+
+
+# --------------------------------------------------------------------------
+# Async queries: timeouts
+# --------------------------------------------------------------------------
+
+
+def _request_timeout_error(
+    action: str, error: Exception, **fields: Any
+) -> dict[str, Any]:
+    """A start, status, discard or cancel request that did not complete in time.
+
+    The raw SDK text reads the same as any other failure, so the agent cannot
+    tell a slow server from a broken query. ``timed_out`` lets a caller branch
+    on it without parsing the message.
+    """
+    logger.warning(f"Async query {action} timed out: {error}")
     return tool_error(
-        f"Timed out: the request to {action} did not complete within "
-        f"{seconds} seconds.",
+        f"Timed out: the request to {action} did not complete in time.",
         timed_out=True,
-        suggestion=(
-            f"The server may be busy or not responding; try again later. "
-            f"{_timeout_hint(seconds)}"
-        ),
+        suggestion="The server may be busy or not responding; try again later.",
         **fields,
     )
 
 
-def _download_timeout_error(
-    ctx: Context, error: Exception, query_handle: str
-) -> dict[str, Any]:
-    """Failure envelope for a finished query whose rows took too long to read.
+def _read_timeout_error(error: Exception, query_handle: str) -> dict[str, Any]:
+    """The query finished, but the server sent no data for a whole read timeout.
 
-    The SDK's deadline covers the whole of ``fetch_results()``, row stream
-    included (see ``utils/operational_insights/connection.py``), so a large
-    result can fail here even though the query itself succeeded. Say so
-    explicitly: otherwise the agent reads it as a failed query and re-runs it.
+    Covers both a response that never started and a stream that stalled part
+    way: the SDK applies the same read timeout to each wait, and neither case
+    says anything about the query itself. Said explicitly, as otherwise the
+    agent reads it as a failed query and re-runs it.
     """
-    seconds = _async_query_timeout_seconds(ctx)
-    logger.warning(
-        f"Download of async query results timed out after {seconds}s "
-        f"(token={query_handle}): {error}"
-    )
+    logger.warning(f"Results fetch timed out waiting for data: {error}")
     return tool_error(
-        f"The query finished successfully, but downloading its results took "
-        f"longer than the {seconds}-second timeout, so no rows were returned. "
-        f"The results are still on the server and this query_handle is still "
-        f"valid.",
+        "The query finished successfully, but the server stopped sending its "
+        "results data, so no rows were returned. The results are still on the "
+        "server and this query_handle is still valid.",
         query_handle=query_handle,
         ready=True,
         timed_out=True,
         suggestion=(
-            f"Do not treat this as a failed query. Calling this tool again "
-            f"will likely time out again for the same result size. To get a "
-            f"smaller result, re-run the query with a LIMIT or fewer columns, "
-            f"or export it with copy_to_* on "
-            f"operational_insights_run_query_async. {_timeout_hint(seconds)}"
+            "Do not treat this as a failed query. The server or network may be "
+            "slow; call this tool again, which restarts the download."
         ),
     )
+
+
+# --------------------------------------------------------------------------
+# Async query tools
+# --------------------------------------------------------------------------
 
 
 def operational_insights_run_query_async(
@@ -584,10 +709,9 @@ def operational_insights_run_query_async(
     instead, which returns rows directly.
 
     When the server is in read-only mode, or the caller's token lacks the
-    write scope, the query is started with ``QueryOptions(readonly=True)`` —
-    same enforcement as operational_insights_run_query_sync, including the client-side
-    ``COPY ... TO`` block, since the same read-only guarantee applies to
-    async queries.
+    write scope, the query is started with ``StartQueryOptions(readonly=True)``
+    so the server rejects DML/DDL — same guarantee as operational_insights_run_query_sync,
+    including the client-side ``COPY ... TO`` block.
 
     Args:
         statement: The SQL++ statement to execute.
@@ -605,15 +729,7 @@ def operational_insights_run_query_async(
         response also carries "exported": True and "destination": {...}, and
         the eventual results will be empty — the rows go to object storage.
     """
-    cluster = get_operational_insights_cluster(ctx)
-    registry = get_operational_insights_handle_registry(ctx)
-
-    app_context = ctx.request_context.lifespan_context
-    read_only_mode = app_context.read_only_mode
-
-    token = get_access_token()
-    lacks_write_scope = token is not None and SCOPE_WRITE not in (token.scopes or [])
-    enforce_readonly = read_only_mode or lacks_write_scope
+    enforce_readonly = _readonly_enforced(ctx)
 
     try:
         statement_to_run, destination = _resolve_copy_to(
@@ -639,24 +755,18 @@ def operational_insights_run_query_async(
         )
 
     try:
+        cluster = get_operational_insights_cluster(ctx)
         logger.debug(
             f"Starting async query (readonly={enforce_readonly}, "
             f"export={destination is not None})"
         )
         handle = (
-            cluster.start_query(statement_to_run, QueryOptions(readonly=True))
+            cluster.start_query(statement_to_run, StartQueryOptions(readonly=True))
             if enforce_readonly
             else cluster.start_query(statement_to_run)
         )
-        # Register the statement actually sent, so the handle registry and any
-        # later diagnostics show the COPY that is really running. The
-        # destination rides along so operational_insights_get_async_query_results can say where the
-        # rows went — by then it has only the token to work from.
-        query_handle = registry.register(handle, statement_to_run, destination)
-        logger.info(
-            f"Started async query (token={query_handle}, "
-            f"export={destination is not None})"
-        )
+        query_handle = encode_query_handle(handle.to_serialized(), destination)
+        logger.info(f"Started async query (export={destination is not None})")
         if destination is not None:
             return tool_success(
                 query_handle=query_handle,
@@ -678,12 +788,10 @@ def operational_insights_run_query_async(
             ),
         )
     except OperationalInsightsTimeoutError as e:
-        return _handle_request_timeout_error(
-            ctx, "start the query", e, statement=statement
-        )
+        return _request_timeout_error("start the query", e, statement=statement)
     except Exception as e:
         logger.error(f"Error starting async query: {e}", exc_info=True)
-        return tool_error(e, statement=statement)
+        return tool_error(_describe_error(e), statement=statement)
 
 
 def operational_insights_get_async_query_results(
@@ -720,18 +828,17 @@ def operational_insights_get_async_query_results(
         "ready": false} if not finished; or {"success": False,
         "error": "..."} on failure. When truncated is true the rows are
         incomplete and metadata may be empty, since the server reports it
-        only once every row has been read. If the query finished but its
-        rows took too long to download, the failure also has "ready": true,
-        "timed_out": true and a "suggestion"; the query did not fail and
-        the query_handle is still valid.
+        only once every row has been read. If the query finished but the
+        server stopped sending its rows, the failure also has
+        "ready": true, "timed_out": true and a "suggestion"; the query did
+        not fail and the query_handle is still valid.
     """
-    registry = get_operational_insights_handle_registry(ctx)
     # Set once the query is known to have finished, so a timeout after that
-    # point is reported as a slow download rather than a slow status check.
+    # point is reported as a stalled download rather than a slow status check.
     downloading = False
     try:
-        entry = registry.get(query_handle)
-        status = entry.handle.fetch_status()
+        handle, destination = _load(ctx, query_handle)
+        status = handle.fetch_status()
         if not status.results_ready():
             return tool_success(
                 query_handle=query_handle,
@@ -742,7 +849,6 @@ def operational_insights_get_async_query_results(
                 ),
             )
 
-        destination = entry.destination
         downloading = True
         result = status.result_handle().fetch_results()
         # fetch_results() hands back the same BlockingQueryResult type the sync
@@ -755,19 +861,15 @@ def operational_insights_get_async_query_results(
         # Metadata is only populated once the row stream is exhausted, so a
         # truncated read has none to report; _extract_metadata already returns
         # {} rather than raising when it is unavailable.
-        metadata = _extract_metadata(result, query_handle)
+        metadata = _extract_metadata(result)
 
-        # Deliberately NOT evicted: the server keeps the result buffers after
-        # a fetch, so the token must stay valid for a re-fetch or an explicit
-        # discard.
         if destination is not None:
             # A finished export returns zero rows, which on its own reads as
             # "the query matched nothing". Name the destination so the result
-            # is self-describing rather than relying on the caller to recall
-            # what operational_insights_run_query_async was asked to do.
+            # is self-describing.
             logger.info(
-                f"Export complete for async query (token={query_handle}) -> "
-                f"{destination['bucket']}/{destination['path']}"
+                f"Export complete for async query -> "
+                f"{destination.get('bucket')}/{destination.get('path')}"
             )
             return tool_success(
                 query_handle=query_handle,
@@ -778,15 +880,15 @@ def operational_insights_get_async_query_results(
                 metadata=metadata,
                 message=(
                     f"Export complete. Results were written to "
-                    f"{destination['bucket']}/{destination['path']} as "
-                    f"{destination['format']}. No rows are returned for an "
+                    f"{destination.get('bucket')}/{destination.get('path')} as "
+                    f"{destination.get('format')}. No rows are returned for an "
                     f"export; read them from object storage."
                 ),
             )
 
         logger.info(
             f"Fetched {bounded.row_count} row(s) for async query "
-            f"(token={query_handle}, truncated={bounded.truncated})"
+            f"(truncated={bounded.truncated})"
         )
         return tool_success(
             query_handle=query_handle,
@@ -796,15 +898,19 @@ def operational_insights_get_async_query_results(
             metadata=metadata,
             **bounded.as_envelope_fields(),
         )
+    except (InvalidQueryHandleError, QueryNotFoundError) as e:
+        return _unknown_handle_error(query_handle, e)
     except OperationalInsightsTimeoutError as e:
-        if downloading:
-            return _download_timeout_error(ctx, e, query_handle)
-        return _handle_request_timeout_error(
-            ctx, "check the query status", e, query_handle=query_handle
+        return (
+            _read_timeout_error(e, query_handle)
+            if downloading
+            else _request_timeout_error(
+                "check the query status", e, query_handle=query_handle
+            )
         )
     except Exception as e:
         logger.error(f"Error fetching async query results: {e}", exc_info=True)
-        return tool_error(e, query_handle=query_handle)
+        return tool_error(_describe_error(e), query_handle=query_handle)
 
 
 def operational_insights_discard_async_query_results(
@@ -829,10 +935,9 @@ def operational_insights_discard_async_query_results(
         {"success": True, "discarded": false, "ready": false} if the query has
         not finished; or {"success": False, "error": "..."} on failure.
     """
-    registry = get_operational_insights_handle_registry(ctx)
     try:
-        entry = registry.get(query_handle)
-        status = entry.handle.fetch_status()
+        handle, _ = _load(ctx, query_handle)
+        status = handle.fetch_status()
         if not status.results_ready():
             return tool_success(
                 query_handle=query_handle,
@@ -845,16 +950,17 @@ def operational_insights_discard_async_query_results(
             )
 
         status.result_handle().discard_results()
-        registry.remove(query_handle)
-        logger.info(f"Discarded results for async query (token={query_handle})")
+        logger.info("Discarded results for async query")
         return tool_success(query_handle=query_handle, discarded=True)
+    except (InvalidQueryHandleError, QueryNotFoundError) as e:
+        return _unknown_handle_error(query_handle, e)
     except OperationalInsightsTimeoutError as e:
-        return _handle_request_timeout_error(
-            ctx, "discard the results", e, query_handle=query_handle
+        return _request_timeout_error(
+            "discard the results", e, query_handle=query_handle
         )
     except Exception as e:
         logger.error(f"Error discarding async query results: {e}", exc_info=True)
-        return tool_error(e, query_handle=query_handle)
+        return tool_error(_describe_error(e), query_handle=query_handle)
 
 
 def operational_insights_cancel_async_query(
@@ -876,22 +982,15 @@ def operational_insights_cancel_async_query(
         {"success": True, "query_handle": "...", "cancelled": true}, or
         {"success": False, "error": "..."} on failure.
     """
-    registry = get_operational_insights_handle_registry(ctx)
     try:
-        entry = registry.get(query_handle)
+        handle, _ = _load(ctx, query_handle)
 
         # Check first: the server answers a cancel for an already-completed
-        # query with a bare 404 (no message), and the SDK treats 404 as
-        # success — so a blind cancel would report success, evict the token,
-        # and strand the result buffers on the server with no handle left to
-        # discard them.
-        status = entry.handle.fetch_status()
+        # query with a bare 404 that the SDK treats as success, which would
+        # report "cancelled" while the results stay allocated.
+        status = handle.fetch_status()
         if status.results_ready():
-            # Deliberately KEEP the entry, so the discard this message
-            # recommends is still possible.
-            logger.info(
-                f"Cancel skipped, query already complete (token={query_handle})"
-            )
+            logger.info("Cancel skipped, query already complete")
             return tool_success(
                 query_handle=query_handle,
                 cancelled=False,
@@ -901,14 +1000,13 @@ def operational_insights_cancel_async_query(
                 ),
             )
 
-        entry.handle.cancel()
-        registry.remove(query_handle)
-        logger.info(f"Cancelled async query (token={query_handle})")
+        handle.cancel()
+        logger.info("Cancelled async query")
         return tool_success(query_handle=query_handle, cancelled=True)
+    except (InvalidQueryHandleError, QueryNotFoundError) as e:
+        return _unknown_handle_error(query_handle, e)
     except OperationalInsightsTimeoutError as e:
-        return _handle_request_timeout_error(
-            ctx, "cancel the query", e, query_handle=query_handle
-        )
+        return _request_timeout_error("cancel the query", e, query_handle=query_handle)
     except Exception as e:
         logger.error(f"Error cancelling async query: {e}", exc_info=True)
-        return tool_error(e, query_handle=query_handle)
+        return tool_error(_describe_error(e), query_handle=query_handle)

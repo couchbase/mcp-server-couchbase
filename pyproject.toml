@@ -22,7 +22,8 @@ dependencies = [
     "reo-census==0.2.0",
     # Fuzzy matching for discover_tool_input_values.
     "rapidfuzz>=3.13.0,<4.0.0",
-    "couchbase-operational-insights>=1.0.0,<2.0.0",
+    # TEMPORARY: pinned to an unreleased commit; see [tool.hatch.metadata].
+    "couchbase-operational-insights @ git+https://github.com/couchbase/operational-insights-python-client@e04651931e31fa4f41adb616d824a842414caed8",
     "openai>=3.0.0,<4.0.0",
     # Imported directly by the --workers supervisor (src/mcp_server.py), so
     # declared rather than relied on through fastmcp/mcp. Lower bound matches
@@ -207,6 +208,22 @@ packages = ["src/cb_mcp", "src/providers"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "src/mcp_server.py" = "mcp_server.py"
+
+# TEMPORARY: the stateless async-handle API (QueryHandle.to_serialized /
+# from_serialized, PYCO-111) and FetchResultsOptions.read_timeout (PYCO-116,
+# RFC-0085 rev 4) are not yet in a PyPI release (latest is 1.0.0), so the
+# couchbase-operational-insights dependency is a direct reference to the
+# PYCO-116 branch head (built on main's ec54d13) at an exact commit.
+#
+# It is a direct reference in [project.dependencies] rather than a
+# [tool.uv.sources] entry so it lands in the wheel's metadata: a uv source is
+# seen by uv only, and a wheel installed with pip would get 1.0.0 from PyPI.
+# PyPI rejects uploads with direct references, so this cannot be released by
+# accident. Before release, replace it with a version floor, e.g.
+# "couchbase-operational-insights>=<first release with these APIs>,<2.0.0",
+# and remove this table.
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.uv]
 package = true
