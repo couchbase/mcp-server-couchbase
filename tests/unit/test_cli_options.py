@@ -643,9 +643,20 @@ class TestClusterJwtIsOperationalOnly:
         "CB_MCP_CLUSTER_JWT_AUDIENCE": "couchbase-cluster",
     }
 
-    @staticmethod
-    def _settings(argv: list[str], env: dict[str, str]) -> dict:
-        lifespan_fn, fake_mcp = _capture_lifespan(argv, env=env)
+    #: CliRunner overlays ``env`` on the process environment, so static
+    #: credentials set there (CI exports CB_PASSWORD) would leak in; None
+    #: unsets them so each test states its own credentials.
+    _NO_STATIC_CREDENTIALS: ClassVar[dict[str, None]] = {
+        "CB_PASSWORD": None,
+        "CB_CLIENT_CERT_PATH": None,
+        "CB_CLIENT_KEY_PATH": None,
+    }
+
+    @classmethod
+    def _settings(cls, argv: list[str], env: dict[str, str]) -> dict:
+        lifespan_fn, fake_mcp = _capture_lifespan(
+            argv, env={**cls._NO_STATIC_CREDENTIALS, **env}
+        )
         captured: dict = {}
 
         async def drive() -> None:
