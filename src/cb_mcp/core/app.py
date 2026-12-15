@@ -296,7 +296,9 @@ def build_app(
     # decides whether an unauthenticated caller is recorded as anonymous (http)
     # or as the local process owner (stdio); ``cb_userid`` records the single
     # backing identity every caller collapses onto, which is the gap this audit
-    # log exists to close.
+    # log exists to close. It is only the fallback: with cluster JWT there is
+    # no configured username, so the provider reports the identity per call
+    # (see AUDIT_CLUSTER_USERID_CAPABILITY).
     if audits:
         mcp.add_middleware(
             AuditMiddleware(

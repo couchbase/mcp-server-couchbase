@@ -33,7 +33,10 @@ and can mint a token audienced for the cluster works.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
+import json
 import logging
 import threading
 import time
@@ -154,6 +157,15 @@ class ClusterTokenSource:
             if self._token is not None and not self._is_stale():
                 return self._token
             return self._request_token()
+
+    def current_token(self) -> str | None:
+        """The token currently held, or ``None``. Never requests one.
+
+        For reporting (the audit record's cluster identity): reading must not
+        cause a network call or renew a token as a side effect.
+        """
+        with self._lock:
+            return self._token
 
     def invalidate(self) -> None:
         """Drop the cached token so the next ``token()`` call requests a fresh one.
@@ -368,6 +380,16 @@ class TokenExchangeSource:
                 return cached.token
             return self._exchange(subject_token, key, subject_expires_at)
 
+    def cached_token_for(self, subject_token: str, subject: str) -> str | None:
+        """The JWT2 cached for exactly this JWT1, or ``None``. Never exchanges.
+
+        For reporting (the audit record's cluster identity), like
+        :meth:`ClusterTokenSource.current_token`.
+        """
+        with self._guard:
+            cached = self._cache.get((subject, _digest(subject_token)))
+        return cached.token if cached is not None else None
+
     def invalidate(self, subject: str, subject_token: str | None = None) -> None:
         """Drop cached tokens so the next call exchanges again.
 
@@ -513,6 +535,36 @@ _REQUIRED_FIELDS = (
     ("--cluster-jwt-client-secret / CB_MCP_CLUSTER_JWT_CLIENT_SECRET", "client_secret"),
     ("--cluster-jwt-audience / CB_MCP_CLUSTER_JWT_AUDIENCE", "audience"),
 )
+
+
+def cluster_username(token: str | None) -> str | None:
+    """The username the cluster sees for ``token``: its ``preferred_username``
+    claim, else ``sub``. ``None`` when there is no token or it cannot be read.
+
+    Only decodes the payload; the signature is not checked. The token came
+    straight from the authorization server to this process, and the value is
+    reported (in the audit record), never trusted for an access decision.
+
+    Couchbase takes the username from the claim its JWT settings name in
+    ``subClaim``. ``preferred_username`` is the usual choice; a cluster
+    configured with another claim will not match this value.
+    """
+    if not token:
+        return None
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(
+            base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+        )
+    except (IndexError, ValueError, binascii.Error):
+        return None
+    if not isinstance(claims, dict):
+        return None
+    for claim in ("preferred_username", "sub"):
+        value = claims.get(claim)
+        if isinstance(value, str) and value:
+            return value
+    return None
 
 
 def resolve_cluster_jwt(

@@ -26,6 +26,7 @@ from cb_mcp.cluster_auth import (
     ClusterTokenSource,
     LockStripes,
     TokenExchangeSource,
+    cluster_username,
 )
 from cb_mcp.servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
 from cb_mcp.utils.constants import (
@@ -101,6 +102,12 @@ class JwtOperationalClusterProvider:
         fetches a fresh one. See ``cb_mcp.utils.cluster_auth_retry``."""
         self._token_source.invalidate()
         return True
+
+    def audit_cluster_userid(self) -> str | None:
+        """The Couchbase user every call runs as: the service account named in
+        the current token. ``None`` before the first token. Never fetches one.
+        See ``cb_mcp.audit.middleware.AUDIT_CLUSTER_USERID_CAPABILITY``."""
+        return cluster_username(self._token_source.current_token())
 
     def close(self) -> None:
         """Close the cluster connection and the token source."""
@@ -369,6 +376,17 @@ class TokenExchangeOperationalClusterProvider:
             return False
         self._exchanger.invalidate(subject, access.token)
         return True
+
+    def audit_cluster_userid(self) -> str | None:
+        """The Couchbase user the current caller runs as, from the JWT2 cached
+        for their JWT1. ``None`` when the call never got that far (no caller,
+        or the exchange failed). Never exchanges. See
+        ``cb_mcp.audit.middleware.AUDIT_CLUSTER_USERID_CAPABILITY``."""
+        access = get_access_token()
+        subject = (access.claims or {}).get("sub") if access is not None else None
+        if not isinstance(subject, str) or not subject:
+            return None
+        return cluster_username(self._exchanger.cached_token_for(access.token, subject))
 
     def _lock_for(self, key: _ConnKey) -> threading.Lock:
         return self._locks(key)
