@@ -151,13 +151,14 @@ git clone https://github.com/couchbase/mcp-server-couchbase.git
 
 ### Operational Connection and Authentication
 
-Use **either** a username and password **or** a client certificate (mTLS). If both are set, the certificate is used. This applies to every tool, including those that call Couchbase's REST endpoints directly; mTLS needs a `couchbases://` connection string. The certificate must map to a Couchbase user with the roles the tool needs.
+Use **either** a username and password **or** a client certificate (mTLS). If both are set, the certificate is used. This applies to every tool, including those that call Couchbase's REST endpoints directly; mTLS needs a `couchbases://` connection string. The certificate must map to a Couchbase user with the roles the tool needs. Alternatively, the server can authenticate with a short-lived JWT from your identity provider instead of a password (see [JWT authentication](#jwt-authentication)).
 
 | Environment Variable | CLI Argument | Description |
 | --- | --- | --- |
 | `CB_CONNECTION_STRING` | `--connection-string` | Connection string to the cluster. **Required** |
 | `CB_USERNAME` / `CB_PASSWORD` | `--username` / `--password` | Basic authentication |
 | `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | `--client-cert-path` / `--client-key-path` | mTLS authentication. The key must be unencrypted; passphrase-protected keys are not supported |
+| `CB_MCP_CLUSTER_JWT_*` | `--cluster-jwt-*` | JWT authentication with a token from your identity provider (see [JWT authentication](#jwt-authentication)) |
 | `CB_CA_CERT_PATH` | `--ca-cert-path` | Root certificate for a self-signed/untrusted server certificate (not needed for Capella) |
 | `CB_TLS_DISABLE_X509_STRICT` | `--disable-x509-strict` | Turns off only the strict X.509 check of the server certificate for the REST-based tools. Strict checking is on by default; disabling it, **which is not advisable and is at your own risk**, is a short-term workaround (see [Strict X.509 validation](#strict-x509-validation)) |
 
@@ -179,6 +180,58 @@ Use **either** a username and password **or** a client certificate (mTLS). If bo
   }
 }
 ```
+
+</details>
+
+#### JWT authentication
+
+Instead of a password, the operational server can get a short-lived JWT from your identity provider and authenticate to Couchbase with it, renewing it before it expires. The identity is managed, and revoked, in the identity provider.
+
+| Environment Variable | CLI Argument | Description |
+| --- | --- | --- |
+| `CB_MCP_CLUSTER_JWT_TOKEN_URL` | `--cluster-jwt-token-url` | Token endpoint of your identity provider. **Required** |
+| `CB_MCP_CLUSTER_JWT_CLIENT_ID` | `--cluster-jwt-client-id` | Client id the server authenticates to the identity provider with. **Required** |
+| `CB_MCP_CLUSTER_JWT_CLIENT_SECRET` | `--cluster-jwt-client-secret` | Secret for that client. **Required**. Use the environment variable rather than the flag, so the secret stays out of the process list and shell history |
+| `CB_MCP_CLUSTER_JWT_AUDIENCE` | `--cluster-jwt-audience` | Audience the token is issued for. Must match an audience configured for this issuer in the cluster's JWT settings. **Required** |
+| `CB_MCP_CLUSTER_JWT_SCOPE` | `--cluster-jwt-scope` | Scope to request with the token, for identity providers that need one. Optional |
+
+The same settings work in two modes. The server picks the mode from whether [OAuth](#oauth-21-authorization) is on:
+
+| OAuth | How the server gets the token | Who Couchbase sees |
+| --- | --- | --- |
+| Off (stdio, or HTTP without OAuth) | `client_credentials` grant | One application identity for every call |
+| On (HTTP with OAuth) | RFC 8693 token exchange of the caller's OAuth token | **Each calling user**, with their own Couchbase roles |
+
+- **TLS is required.** Use `couchbases://`, plus `CB_CA_CERT_PATH` for a self-signed CA. Over plain `couchbase://` every key-value operation fails with an authentication error.
+- Couchbase Server needs JWT authentication enabled with an issuer for your identity provider (Enterprise Edition).
+- Set all four required settings, or none. A partial set, or a combination with `CB_PASSWORD` or a client certificate, fails at startup.
+- If a token can't be obtained, the tool call fails. The server never falls back to another credential.
+- With token exchange, the server keeps one cluster connection per user. Connections unused for 30 minutes are closed, and at most 100 are kept open per process.
+- The Operational Insights server does not support JWT authentication.
+
+<details>
+<summary>JWT example (client credentials)</summary>
+
+```json
+{
+  "mcpServers": {
+    "couchbase": {
+      "command": "uvx",
+      "args": ["couchbase-mcp-server", "operational"],
+      "env": {
+        "CB_CONNECTION_STRING": "couchbases://connection-string",
+        "CB_CA_CERT_PATH": "/path/to/cluster-ca.pem",
+        "CB_MCP_CLUSTER_JWT_TOKEN_URL": "https://idp.example.com/realms/example/protocol/openid-connect/token",
+        "CB_MCP_CLUSTER_JWT_CLIENT_ID": "couchbase-mcp-server",
+        "CB_MCP_CLUSTER_JWT_CLIENT_SECRET": "<client_secret>",
+        "CB_MCP_CLUSTER_JWT_AUDIENCE": "couchbase-cluster"
+      }
+    }
+  }
+}
+```
+
+For per-user identity, run with `--transport=http` and add the [OAuth](#oauth-21-authorization) settings. The cluster JWT settings stay the same.
 
 </details>
 
@@ -343,7 +396,7 @@ The 🖥️ tools reach Couchbase through admin REST endpoints that Capella does
 <details>
 <summary>Every environment variable and CLI flag for the <code>operational</code> server</summary>
 
-The [Operational Insights server](#operational-insights-server) accepts the same options, except that it has its own [connection settings](#operational-insights-connection-and-authentication) and no `CB_MCP_EMBEDDING_MODEL_*` options.
+The [Operational Insights server](#operational-insights-server) accepts the same options, except that it has its own [connection settings](#operational-insights-connection-and-authentication) and no `CB_MCP_EMBEDDING_MODEL_*` or `CB_MCP_CLUSTER_JWT_*` options.
 
 | Environment Variable | CLI Argument | Description | Default |
 | ---------------------------- | ------------------------ | ------------------------------------------------------------------------------------------- | ---------------------------------------- |
@@ -354,6 +407,11 @@ The [Operational Insights server](#operational-insights-server) accepts the same
 | `CB_CLIENT_KEY_PATH` | `--client-key-path` | Path to the client key file for mTLS authentication. Must be unencrypted; passphrase-protected keys are not supported | **Required if using mTLS (or Username and Password required)** |
 | `CB_CA_CERT_PATH` | `--ca-cert-path` | Path to server root certificate for TLS if server is configured with a self-signed/untrusted certificate. This will not be required if you are connecting to Capella | |
 | `CB_TLS_DISABLE_X509_STRICT` | `--disable-x509-strict` | Turns off only the strict X.509 (RFC 5280) check of the server certificate for the REST-based tools; the chain and host name are still verified. **Setting it to `true` is not advisable and is at your own risk.** See [Strict X.509 validation](#strict-x509-validation) | `false` |
+| `CB_MCP_CLUSTER_JWT_TOKEN_URL` | `--cluster-jwt-token-url` | Token endpoint of the identity provider. With the client id, secret and audience, makes the server authenticate to the cluster with a JWT instead of a password (see [JWT authentication](#jwt-authentication)). Requires `couchbases://` | None |
+| `CB_MCP_CLUSTER_JWT_CLIENT_ID` | `--cluster-jwt-client-id` | Client id the server authenticates to the identity provider with. Required for JWT authentication | None |
+| `CB_MCP_CLUSTER_JWT_CLIENT_SECRET` | `--cluster-jwt-client-secret` | Secret for the client id. Required for JWT authentication. Prefer the environment variable over the flag | None |
+| `CB_MCP_CLUSTER_JWT_AUDIENCE` | `--cluster-jwt-audience` | Audience the cluster token is issued for; must match an audience configured for the issuer in the cluster's JWT settings. Required for JWT authentication | None |
+| `CB_MCP_CLUSTER_JWT_SCOPE` | `--cluster-jwt-scope` | Scope to request with the cluster token, for identity providers that need one | None |
 | `CB_MCP_READ_ONLY_MODE` | `--read-only-mode` | Prevent all data modifications (KV, Query, scope/collection management, index management, and FTS index management). When enabled, write tools are not loaded. | `true` |
 | `CB_MCP_TRANSPORT` | `--transport` | Transport mode: `stdio`, `http` | `stdio` |
 | `CB_MCP_HOST` | `--host` | Host for the HTTP transport mode | `127.0.0.1` |
@@ -681,6 +739,7 @@ With `--transport=http`, either server can act as an **OAuth 2.1 resource server
 - OAuth turns on only when all three of `CB_MCP_OAUTH_JWT_JWKS_URI`, `CB_MCP_OAUTH_JWT_ISSUER` and `CB_MCP_OAUTH_JWT_AUDIENCE` are set; setting only some fails at startup.
 - `CB_MCP_OAUTH_MCP_BASE_URL` additionally publishes RFC 9728 Protected Resource Metadata so clients can discover the authorization server.
 - Access is gated by two scopes in the token's `scope`/`scp` claim: `couchbase-mcp:read` (read tools) and `couchbase-mcp:write` (write tools). Full access needs both. Rename them with `CB_MCP_OAUTH_SCOPE_READ_LABEL` / `CB_MCP_OAUTH_SCOPE_WRITE_LABEL` if your IdP can't emit these labels. Both servers use the same labels, so one IdP configuration covers both.
+- OAuth decides which tools a caller may use. What the caller may do in the cluster depends on the cluster credential: with a password, every call runs as that database user. With [JWT authentication](#jwt-authentication), the operational server exchanges the caller's token and reaches the cluster as that user.
 
 ```bash
 uvx couchbase-mcp-server operational \

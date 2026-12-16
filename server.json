@@ -67,6 +67,41 @@
           "isSecret": false
         },
         {
+          "name": "CB_MCP_CLUSTER_JWT_TOKEN_URL",
+          "description": "Token endpoint of the identity provider. Set with CB_MCP_CLUSTER_JWT_CLIENT_ID, CB_MCP_CLUSTER_JWT_CLIENT_SECRET and CB_MCP_CLUSTER_JWT_AUDIENCE to authenticate to the cluster with a short-lived JWT instead of a password: the client_credentials grant when OAuth is off, or RFC 8693 token exchange of the caller's OAuth token (per-user identity) when OAuth is on. Requires a couchbases:// connection string and Couchbase Server with JWT authentication configured for the issuer. Cannot be combined with CB_PASSWORD or a client certificate.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_CLIENT_ID",
+          "description": "Client id the server authenticates to the identity provider with. Required for cluster JWT authentication.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_CLIENT_SECRET",
+          "description": "Secret for CB_MCP_CLUSTER_JWT_CLIENT_ID. Required for cluster JWT authentication.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_AUDIENCE",
+          "description": "Audience the cluster token is issued for. Must match an audience configured for the issuer in the cluster's JWT settings. Required for cluster JWT authentication.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_SCOPE",
+          "description": "Optional scope to request with the cluster token, for identity providers that need one.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
           "name": "CB_MCP_READ_ONLY_MODE",
           "description": "Couchbase read only mode. Set to true to disable write operations: KV document, scope/collection and index write tools are not loaded, and SQL++ queries that modify data are blocked. Set to false to allow them. Default is true.",
           "isRequired": false,
@@ -1546,6 +1581,41 @@
         {
           "name": "CB_CLIENT_KEY_PATH",
           "description": "Couchbase client key path. Required for mTLS authentication. Must be an unencrypted key; passphrase-protected keys are not supported.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_TOKEN_URL",
+          "description": "Token endpoint of the identity provider. Set with CB_MCP_CLUSTER_JWT_CLIENT_ID, CB_MCP_CLUSTER_JWT_CLIENT_SECRET and CB_MCP_CLUSTER_JWT_AUDIENCE to authenticate to the cluster with a short-lived JWT instead of a password: the client_credentials grant when OAuth is off, or RFC 8693 token exchange of the caller's OAuth token (per-user identity) when OAuth is on. Requires a couchbases:// connection string and Couchbase Server with JWT authentication configured for the issuer. Cannot be combined with CB_PASSWORD or a client certificate.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_CLIENT_ID",
+          "description": "Client id the server authenticates to the identity provider with. Required for cluster JWT authentication.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_CLIENT_SECRET",
+          "description": "Secret for CB_MCP_CLUSTER_JWT_CLIENT_ID. Required for cluster JWT authentication.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_AUDIENCE",
+          "description": "Audience the cluster token is issued for. Must match an audience configured for the issuer in the cluster's JWT settings. Required for cluster JWT authentication.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CLUSTER_JWT_SCOPE",
+          "description": "Optional scope to request with the cluster token, for identity providers that need one.",
           "isRequired": false,
           "format": "string",
           "isSecret": false
