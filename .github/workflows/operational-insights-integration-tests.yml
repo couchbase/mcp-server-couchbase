@@ -35,6 +35,8 @@ concurrency:
 # Inherited by every job. These were repeated verbatim in each of the four
 # jobs this workflow used to declare.
 env:
+  # Opting out of Reo telemetry
+  DO_NOT_TRACK: "1"
   # docker-compose.yml's ${VAR} references (steps 2-3).
   OPERATIONAL_INSIGHTS_IMAGE: couchbase/enterprise-analytics:2.2.1
   S3MOCK_IMAGE: adobe/s3mock:5.2.3
@@ -156,6 +158,7 @@ jobs:
                 -e CB_MCP_HOST=0.0.0.0 \
                 -e CB_MCP_PORT="$CB_MCP_PORT" \
                 -e CB_MCP_READ_ONLY_MODE="$CB_MCP_READ_ONLY_MODE" \
+                -e DO_NOT_TRACK="$DO_NOT_TRACK" \
                 mcp-server-test:latest operational-insights
               ;;
           esac
