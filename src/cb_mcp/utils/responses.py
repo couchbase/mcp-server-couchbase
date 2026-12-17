@@ -11,9 +11,34 @@ than letting them propagate (``discover_tool_input_values``). Read tools whose
 only failure mode is an unreachable cluster still return bare data and raise.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from .constants import MAX_ERROR_MESSAGE_LENGTH
+
+#: Exceptions a tool turned into a failure envelope during the current call,
+#: while a capture is active. Lets a wrapper see a failure the tool reported
+#: as data rather than raised (``cb_mcp.utils.cluster_auth_retry``).
+_CAPTURED: ContextVar[list[BaseException] | None] = ContextVar(
+    "cb_mcp_tool_failures", default=None
+)
+
+
+@contextmanager
+def capture_tool_failures() -> Iterator[list[BaseException]]:
+    """Collect the exceptions passed to :func:`tool_error` inside the block.
+
+    Scoped to the current context (thread or task), so concurrent tool calls
+    never see each other's failures.
+    """
+    failures: list[BaseException] = []
+    token = _CAPTURED.set(failures)
+    try:
+        yield failures
+    finally:
+        _CAPTURED.reset(token)
 
 
 def tool_success(**fields: Any) -> dict[str, Any]:
@@ -55,9 +80,22 @@ def error_message(error: Exception | str) -> str:
     return _truncate(str(error))
 
 
-def tool_error(error: Exception | str, **fields: Any) -> dict[str, Any]:
+def tool_error(
+    error: Exception | str,
+    *,
+    cause: BaseException | None = None,
+    **fields: Any,
+) -> dict[str, Any]:
     """Build a failure envelope: ``{"success": False, "error": <short message>, **fields}``.
 
-    SDK exceptions are condensed by :func:`error_message`.
+    SDK exceptions are condensed by :func:`error_message`. When ``error`` is
+    already a message built from a caught exception, pass that exception as
+    ``cause`` so wrappers can still classify the failure (it is not added to
+    the envelope).
     """
+    captured = _CAPTURED.get()
+    if captured is not None:
+        for exc in (error, cause):
+            if isinstance(exc, BaseException):
+                captured.append(exc)
     return {"success": False, "error": error_message(error), **fields}

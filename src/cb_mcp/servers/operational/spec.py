@@ -75,13 +75,23 @@ SPEC = ServerSpec(
     # server has. mTLS client credentials have no analytics equivalent, and
     # CB_MCP_EMBEDDING_MODEL_* (for run_vector_query / run_vector_search) is read
     # only by this server's tools even though every server's CLI parses the
-    # flags (see core/cli/options.py's embedding_options docstring).
+    # flags (see core/cli/options.py's embedding_options docstring). Cluster
+    # JWT is operational-only end to end: only this server has the flags.
     safe_settings_keys=(
         "disable_x509_strict",
         "embedding_provider",
         "embedding_model",
         "embedding_endpoint",
         "embedding_aws_region",
+        # Cluster-side JWT config (operational only: CLUSTER_CREDENTIALS is
+        # the only credential profile with cluster_jwt). IdP coordinates and
+        # an identifier; the client secret is presence-only below.
+        "cluster_jwt_enabled",
+        "cluster_jwt_token_url",
+        "cluster_jwt_client_id",
+        "cluster_jwt_audience",
+        "cluster_jwt_scope",
+        "cluster_jwt_mode",
     ),
     secret_settings_keys=(
         "client_cert_path",
@@ -89,6 +99,7 @@ SPEC = ServerSpec(
         "embedding_api_key",
         "embedding_aws_access_key_id",
         "embedding_aws_secret_access_key",
+        "cluster_jwt_client_secret",
     ),
     audit_package="operational",
 )
