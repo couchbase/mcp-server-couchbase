@@ -64,12 +64,13 @@ Without OAuth, the HTTP endpoint is unauthenticated — see [OAuth](#oauth-21) b
 
 ## Choosing a Server
 
-The image ships two servers. Select one with the container command:
+The image ships three servers. Select one with the container command:
 
 | Command | Connects to | Credential variables | Default port |
 | --- | --- | --- | --- |
 | `operational` (default) | A Couchbase cluster | `CB_CONNECTION_STRING`, `CB_USERNAME`, `CB_PASSWORD`, … | `8000` |
 | `operational-insights` | A self-managed [Operational Insights](https://docs.couchbase.com/operational-insights/current/intro/intro.html) cluster — a real-time analytical database (RT-OLAP); not available on Capella | `CB_OPERATIONAL_INSIGHTS_CONNECTION_STRING`, `CB_OPERATIONAL_INSIGHTS_USERNAME`, `CB_OPERATIONAL_INSIGHTS_PASSWORD`, … | `8001` |
+| `agent-memory` (preview) | Nothing yet: a skeleton with no Agent Memory tools | None yet | `8002` |
 
 With no command, the container runs `operational`; naming it explicitly is recommended.
 

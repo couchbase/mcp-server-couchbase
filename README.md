@@ -29,6 +29,7 @@ Full documentation: [docs.couchbase.com/mcp-server](https://docs.couchbase.com/m
   - [Connection and Authentication](#operational-insights-connection-and-authentication)
   - [Tools](#operational-insights-tools)
   - [Exporting Large Results](#exporting-large-results)
+- [Agent Memory Server (preview)](#agent-memory-server-preview)
 - [Common Configuration](#common-configuration)
   - [Safety Controls](#safety-controls)
   - [Transports](#transports)
@@ -60,17 +61,17 @@ Once connected, you can ask things like:
 
 ## Choosing a Server
 
-This package ships two MCP servers. Each one is started by its own subcommand, connects to a different kind of cluster, and has its own tools. Pick the one that matches your cluster, follow its section for setup and tools, then use [Common Configuration](#common-configuration) for the settings both share. To use both, register each as a separate server in your MCP client.
+This package ships three MCP servers. Each one is started by its own subcommand, connects to a different kind of cluster, and has its own tools. Pick the one that matches your cluster, follow its section for setup and tools, then use [Common Configuration](#common-configuration) for the settings both share. To use both, register each as a separate server in your MCP client.
 
-| | [Operational server](#operational-server) | [Operational Insights server](#operational-insights-server) |
-| --- | --- | --- |
-| Use it with | A Couchbase cluster (Capella or self-managed) | A self-managed [Operational Insights](https://docs.couchbase.com/operational-insights/current/intro/intro.html) cluster (not available on Capella) |
-| Subcommand | `operational` (the default) | `operational-insights` |
-| Connection string | `couchbase://` / `couchbases://` | **HTTP(S) URL**, e.g. `http://localhost:8095` |
-| Credential variables | `CB_CONNECTION_STRING`, `CB_USERNAME`, … | `CB_OPERATIONAL_INSIGHTS_CONNECTION_STRING`, `CB_OPERATIONAL_INSIGHTS_USERNAME`, … |
-| Tools | 52 — cluster health, schema, KV, SQL++, indexes, full-text and vector search, query performance | 13 — schema, SQL++ (sync and async), indexes, exports |
-| Default HTTP port | `8000` | `8001` |
-| Default log file | `mcp_server.log` | `mcp_server_operational_insights.log` |
+| | [Operational server](#operational-server) | [Operational Insights server](#operational-insights-server) | [Agent Memory server](#agent-memory-server-preview) (preview) |
+| --- | --- | --- | --- |
+| Use it with | A Couchbase cluster (Capella or self-managed) | A self-managed [Operational Insights](https://docs.couchbase.com/operational-insights/current/intro/intro.html) cluster (not available on Capella) | Couchbase Agent Memory (not connected yet) |
+| Subcommand | `operational` (the default) | `operational-insights` | `agent-memory` |
+| Connection string | `couchbase://` / `couchbases://` | **HTTP(S) URL**, e.g. `http://localhost:8095` | None yet |
+| Credential variables | `CB_CONNECTION_STRING`, `CB_USERNAME`, … | `CB_OPERATIONAL_INSIGHTS_CONNECTION_STRING`, `CB_OPERATIONAL_INSIGHTS_USERNAME`, … | None yet |
+| Tools | 52 — cluster health, schema, KV, SQL++, indexes, full-text and vector search, query performance | 13 — schema, SQL++ (sync and async), indexes, exports | None yet (only `get_server_configuration_status`) |
+| Default HTTP port | `8000` | `8001` | `8002` |
+| Default log file | `mcp_server.log` | `mcp_server_operational_insights.log` | `mcp_server_agent_memory.log` |
 
 > The subcommand is optional for the operational server today — a bare `couchbase-mcp-server` starts it — but naming it keeps your configuration unambiguous. Options go after the subcommand: `couchbase-mcp-server operational --transport=http`. Check the installed version with `uvx couchbase-mcp-server --version`.
 
@@ -523,9 +524,21 @@ Instead of returning rows, `operational_insights_run_query_sync` and `operationa
 - Exports are **blocked in read-only mode** (they write to external storage), so they need `CB_MCP_READ_ONLY_MODE=false` or a token with `couchbase-mcp:write`.
 - `csv` is not offered, because it needs an explicit output schema that can't be inferred from an arbitrary `SELECT`.
 
+## Agent Memory Server (preview)
+
+The `agent-memory` server is the start of the Couchbase Agent Memory integration. It is a skeleton for now: it does not connect to Agent Memory, takes no Agent Memory credentials, and has no Agent Memory tools. The only tool it serves is `get_server_configuration_status`.
+
+```bash
+couchbase-mcp-server agent-memory --transport=http
+```
+
+- It accepts the shared options (transport, logging, OAuth, auditing, disabling tools) from [Common Configuration](#common-configuration), listens on port `8002` and logs to `mcp_server_agent_memory.log`.
+- The Agent Memory SDK (`couchbase-agent-memory`) needs **Python 3.12 or newer**. On Python 3.11 the SDK is not installed. The operational and Operational Insights servers still run on 3.11.
+- Its audit events use their own block, `0x11000` (69632). See [Auditing](#auditing).
+
 ## Common Configuration
 
-These settings work the same way for both servers. Every option can be set as an environment variable or as a CLI flag after the subcommand.
+These settings work the same way for every server. Every option can be set as an environment variable or as a CLI flag after the subcommand.
 
 ### Safety Controls
 
@@ -710,7 +723,7 @@ With `--transport=http`, either server can act as an **OAuth 2.1 resource server
 
 - OAuth turns on only when all three of `CB_MCP_OAUTH_JWT_JWKS_URI`, `CB_MCP_OAUTH_JWT_ISSUER` and `CB_MCP_OAUTH_JWT_AUDIENCE` are set; setting only some fails at startup.
 - `CB_MCP_OAUTH_MCP_BASE_URL` additionally publishes RFC 9728 Protected Resource Metadata so clients can discover the authorization server.
-- Access is gated by two scopes in the token's `scope`/`scp` claim: `couchbase-mcp:read` (read tools) and `couchbase-mcp:write` (write tools). Full access needs both. Rename them with `CB_MCP_OAUTH_SCOPE_READ_LABEL` / `CB_MCP_OAUTH_SCOPE_WRITE_LABEL` if your IdP can't emit these labels. Both servers use the same labels, so one IdP configuration covers both.
+- Access is gated by two scopes in the token's `scope`/`scp` claim: `couchbase-mcp:read` (read tools) and `couchbase-mcp:write` (write tools). Full access needs both. Rename them with `CB_MCP_OAUTH_SCOPE_READ_LABEL` / `CB_MCP_OAUTH_SCOPE_WRITE_LABEL` if your IdP can't emit these labels. All servers use the same labels, so one IdP configuration covers all of them.
 
 ```bash
 uvx couchbase-mcp-server operational \
@@ -767,7 +780,7 @@ Records are JSON Lines using the same field vocabulary as Couchbase Server and S
 
 - **Identity** — `real_userid` is the caller: `oauth` (the token subject), `local` (the OS user, on stdio) or `anonymous` (HTTP without OAuth, which warns at startup).
 - **Correlation** — `cid` groups every record from one request, and is sent as the SQL++ `client_context_id`, so it joins exactly with Couchbase Server's `clientContextId`. There is deliberately no session identifier.
-- **Events** — a fixed, numbered catalogue (lifecycle, initialize, token rejected, scope denied, read-only block, confirmation declined/skipped, and a read/write pair per tool category). `query` and `search` are the exceptions: each is recorded as a single event rather than a read/write pair, because the distinction could not be made reliably for statement-driven and search surfaces. Vector operations sit inside those two categories. The full catalogue ships as `descriptor.json` in the package. The operational server uses block `0xF000` (61440), Operational Insights `0x10000` (65536), and both share `0xE000` (57344) for core events.
+- **Events** — a fixed, numbered catalogue (lifecycle, initialize, token rejected, scope denied, read-only block, confirmation declined/skipped, and a read/write pair per tool category). `query` and `search` are the exceptions: each is recorded as a single event rather than a read/write pair, because the distinction could not be made reliably for statement-driven and search surfaces. Vector operations sit inside those two categories. The full catalogue ships as `descriptor.json` in the package. The operational server uses block `0xF000` (61440), Operational Insights `0x10000` (65536), Agent Memory `0x11000` (69632), and all three share `0xE000` (57344) for core events.
 - **Filtering** — `CB_MCP_AUDIT_LOG_DISABLED_EVENTS` suppresses *read* events by numeric id (e.g. `61490,61492`). Write and security events cannot be disabled, and neither can the single-event categories `query` (61507, or 65603 on Operational Insights) and `search` (61510): one event covers each category's writes as well as its reads, so switching it off would lose a mutation record.
 - **Rotation** — by size (`CB_MCP_AUDIT_LOG_ROTATION_MAX_SIZE_MB`, default 10) and age (`CB_MCP_AUDIT_LOG_ROTATION_INTERVAL`, default `1d`), whichever comes first; `0` switches either off. Rotated files are timestamped and gzipped; the live file stays plain text for `tail -f`.
 - **Per-process files** — host and pid are inserted into the name (`audit.log` → `audit.<host>.<pid>.log`), so concurrent processes never share a file.
