@@ -46,6 +46,9 @@ OPERATIONAL_BLOCK = 0xF000  # 61440
 #: Tier-2 block for the Operational Insights (analytics) service package.
 OPERATIONAL_INSIGHTS_BLOCK = 0x10000  # 65536
 
+#: Tier-2 block for the Agent Memory service package.
+AGENT_MEMORY_BLOCK = 0x11000  # 69632
+
 #: ``service package -> Tier-2 block base``. Blocks are 0x1000 apart. Adding a
 #: package means an entry here, an entry in :data:`CATEGORY_SLOTS`, a
 #: classification table in :mod:`cb_mcp.audit.classification`, and
@@ -60,6 +63,7 @@ OPERATIONAL_INSIGHTS_BLOCK = 0x10000  # 65536
 SERVICE_PACKAGE_BLOCKS: dict[str, int] = {
     "operational": OPERATIONAL_BLOCK,
     "operational_insights": OPERATIONAL_INSIGHTS_BLOCK,
+    "agent_memory": AGENT_MEMORY_BLOCK,
 }
 
 #: Relative offset of the first read event inside a Tier-2 block.
@@ -130,6 +134,16 @@ CATEGORY_SLOTS: dict[str, dict[str, int]] = {
         "schema": 1,
         "query": 3,
         "index": 4,
+        "config": 7,
+    },
+    # Agent Memory. Same axis, its own block. Only the two slots it needs
+    # today: `config` for the shared status tool, and `cluster`, the
+    # fail-closed category every package must allocate (see
+    # FAILSAFE_SLOT_REQUIRED below). Its memory tools will need a category of
+    # their own; that is a decision about the shared axis, made when the first
+    # tool lands rather than reserved ahead of it.
+    "agent_memory": {
+        "cluster": 0,
         "config": 7,
     },
 }

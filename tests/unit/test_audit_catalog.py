@@ -173,8 +173,13 @@ def test_descriptor_entries_are_well_formed():
         "core": 57344,
         "operational": 61440,
         "operational_insights": 65536,
+        "agent_memory": 69632,
     }
-    assert shipped["service_packages"] == ["operational", "operational_insights"]
+    assert shipped["service_packages"] == [
+        "agent_memory",
+        "operational",
+        "operational_insights",
+    ]
     ids = [entry["id"] for entry in shipped["events"]]
     assert ids == sorted(ids), "descriptor must be ordered by id"
     for entry in shipped["events"]:
@@ -192,7 +197,11 @@ def test_descriptor_entries_are_well_formed():
         # must name its package or a SIEM author cannot tell them apart. Core
         # events are shared by every package and carry no such field.
         if entry["category"] == "tool_call":
-            assert entry["service_package"] in {"operational", "operational_insights"}
+            assert entry["service_package"] in {
+                "operational",
+                "operational_insights",
+                "agent_memory",
+            }
             assert set(entry) == required | {"service_package"}
         else:
             assert set(entry) == required
@@ -256,6 +265,26 @@ def test_operational_insights_slots_match_the_shared_axis():
     shared = catalog.CATEGORY_SLOTS["operational"]
     for category, slot in oi.items():
         assert shared[category] == slot, category
+
+
+def test_agent_memory_slots_match_the_shared_axis():
+    """Only the slots it needs, each at the number the shared axis gives it."""
+    am = catalog.CATEGORY_SLOTS["agent_memory"]
+    assert am == {"cluster": 0, "config": 7}
+    shared = catalog.CATEGORY_SLOTS["operational"]
+    for category, slot in am.items():
+        assert shared[category] == slot, category
+
+
+def test_agent_memory_ids_sit_in_its_own_block():
+    """Same offsets, different block -- and never another server's numbers."""
+    base = catalog.SERVICE_PACKAGE_BLOCKS["agent_memory"]
+    assert base == 0x11000
+    assert catalog.tool_call_event_id("config", "read", "agent_memory") == 69687
+    assert catalog.tool_call_event_id("config", "read", "agent_memory") not in {
+        catalog.tool_call_event_id("config", "read", "operational"),
+        catalog.tool_call_event_id("config", "read", "operational_insights"),
+    }
 
 
 def test_operational_insights_ids_sit_in_its_own_block():

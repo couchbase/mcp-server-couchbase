@@ -135,6 +135,14 @@ class TestExplicitSubcommand:
         assert _settings_from(lifespan)["transport"] == "http"
         assert fastmcp_name == "couchbase-operational-insights"
 
+    def test_explicit_agent_memory(self):
+        result, lifespan, _, fastmcp_name = _invoke(
+            ["agent-memory", "--transport", "http"]
+        )
+        assert result.exit_code == 0, result.output
+        assert _settings_from(lifespan)["transport"] == "http"
+        assert fastmcp_name == "couchbase-agent-memory"
+
     def test_version_on_group_and_subcommand(self):
         """--version works at both levels, and names the distribution.
 
@@ -154,6 +162,10 @@ class TestExplicitSubcommand:
             (
                 ["operational-insights", "--version"],
                 "couchbase-mcp-server operational-insights",
+            ),
+            (
+                ["agent-memory", "--version"],
+                "couchbase-mcp-server agent-memory",
             ),
         )
         for args, expected_prog in cases:

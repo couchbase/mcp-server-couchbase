@@ -23,6 +23,11 @@ dependencies = [
     # Fuzzy matching for discover_tool_input_values.
     "rapidfuzz>=3.13.0,<4.0.0",
     "couchbase-operational-insights>=1.0.0,<2.0.0",
+    # The Agent Memory SDK requires Python >= 3.12 while this package supports
+    # 3.11, hence the marker: on 3.11 it installs nothing.
+    # TODO(agent-memory): decide before release whether to keep the marker or
+    # raise requires-python to >=3.12.
+    "couchbase-agent-memory>=1.1.0,<2.0.0; python_version >= '3.12'",
     "openai>=3.0.0,<4.0.0",
     # Imported directly by the --workers supervisor (src/mcp_server.py), so
     # declared rather than relied on through fastmcp/mcp. Lower bound matches

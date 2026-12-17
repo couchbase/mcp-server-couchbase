@@ -27,6 +27,7 @@ import pytest
 
 from cb_mcp.core.contracts import ClusterProvider, ProviderLifecycle
 from cb_mcp.utils.operational_insights.contracts import OperationalInsightsProvider
+from providers.agent_memory import AgentMemoryProvider
 from providers.operational import OperationalClusterProvider
 from providers.operational_insights import OperationalInsightsClusterProvider
 
@@ -102,6 +103,7 @@ def test_provider_implements_its_protocol(provider_cls, protocol):
     [
         pytest.param(OperationalClusterProvider, id="operational"),
         pytest.param(OperationalInsightsClusterProvider, id="operational-insights"),
+        pytest.param(AgentMemoryProvider, id="agent-memory"),
     ],
 )
 def test_provider_satisfies_the_shared_lifecycle(provider_cls):

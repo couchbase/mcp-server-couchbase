@@ -78,7 +78,11 @@ def test_every_classified_package_has_a_block_and_vice_versa():
     this fails.
     """
     assert set(TOOL_CLASSIFICATION) == set(SERVICE_PACKAGE_BLOCKS)
-    assert set(TOOL_CLASSIFICATION) == {"operational", "operational_insights"}
+    assert set(TOOL_CLASSIFICATION) == {
+        "operational",
+        "operational_insights",
+        "agent_memory",
+    }
 
 
 def test_the_two_servers_resolve_their_shared_tool_names_differently():
@@ -99,6 +103,14 @@ def test_the_two_servers_resolve_their_shared_tool_names_differently():
     # Same category and class, so the difference is purely the block.
     assert operational.category == insights.category == "config"
     assert operational.operation_class == insights.operation_class == "read"
+
+
+def test_agent_memory_status_tool_resolves_to_its_own_block():
+    event = resolve_tool_call_event(
+        "get_server_configuration_status", package="agent_memory"
+    )
+    assert event.id == 69687
+    assert (event.category, event.operation_class) == ("config", "read")
 
 
 def test_every_registered_oi_tool_is_classified():

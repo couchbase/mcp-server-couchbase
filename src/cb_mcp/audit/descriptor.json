@@ -1,12 +1,14 @@
 {
   "service_packages": [
+    "agent_memory",
     "operational",
     "operational_insights"
   ],
   "blocks": {
     "core": 57344,
     "operational": 61440,
-    "operational_insights": 65536
+    "operational_insights": 65536,
+    "agent_memory": 69632
   },
   "events": [
     {
@@ -285,6 +287,42 @@
       "description": "A config write operation was requested through a tool",
       "category": "tool_call",
       "service_package": "operational_insights",
+      "default_enabled": true,
+      "filterable": false
+    },
+    {
+      "id": 69680,
+      "name": "cluster read",
+      "description": "A cluster read operation was requested through a tool",
+      "category": "tool_call",
+      "service_package": "agent_memory",
+      "default_enabled": true,
+      "filterable": true
+    },
+    {
+      "id": 69687,
+      "name": "config read",
+      "description": "A config read operation was requested through a tool",
+      "category": "tool_call",
+      "service_package": "agent_memory",
+      "default_enabled": true,
+      "filterable": true
+    },
+    {
+      "id": 69712,
+      "name": "cluster write",
+      "description": "A cluster write operation was requested through a tool",
+      "category": "tool_call",
+      "service_package": "agent_memory",
+      "default_enabled": true,
+      "filterable": false
+    },
+    {
+      "id": 69719,
+      "name": "config write",
+      "description": "A config write operation was requested through a tool",
+      "category": "tool_call",
+      "service_package": "agent_memory",
       "default_enabled": true,
       "filterable": false
     }
