@@ -50,6 +50,7 @@ from fastmcp.exceptions import NotFoundError, ValidationError
 from fastmcp.server.middleware import Middleware
 
 from ..utils.constants import LOGGER_NAMESPACE
+from ..utils.context import get_cluster_provider
 from . import state
 from .catalog import AuditEvent, is_unsplit
 from .classification import (
@@ -76,6 +77,14 @@ logger = logging.getLogger(f"{LOGGER_NAMESPACE}.audit.middleware")
 #: Argument names that together identify the keyspace a tool acted on. Every
 #: keyspace-scoped tool in this server uses exactly these names.
 _KEYSPACE_ARGS = ("bucket_name", "scope_name", "collection_name")
+
+#: Optional provider capability: ``audit_cluster_userid() -> str | None``.
+#: The Couchbase user the *current* call ran as, for providers whose cluster
+#: identity is not a fixed configured username (cluster JWT: the service
+#: account in client-credentials mode, the calling user in token-exchange
+#: mode). Must not raise or make network calls. A provider without it is
+#: recorded with the static ``cb_userid`` the middleware was built with.
+AUDIT_CLUSTER_USERID_CAPABILITY = "audit_cluster_userid"
 
 #: Event ids that describe a policy refusal rather than an invocation.
 _REFUSAL_EVENTS: dict[int, AuditEvent] = {
@@ -151,7 +160,10 @@ class AuditMiddleware(Middleware):
             cb_userid: The Couchbase user the server connects to the cluster
                 with. Recorded so a reviewer can see which cluster identity the
                 MCP-layer caller was mapped onto — the collapse this audit log
-                exists to undo.
+                exists to undo. The fallback only: a provider offering
+                :data:`AUDIT_CLUSTER_USERID_CAPABILITY` reports it per call
+                instead, since with cluster JWT there is no configured
+                username and the identity can differ per caller.
             audit_logger: Injected in tests; defaults to the process logger.
         """
         self._transport = transport
@@ -243,6 +255,7 @@ class AuditMiddleware(Middleware):
                     arguments=arguments,
                     cid=cid,
                     real_userid=real_userid,
+                    cb_userid=self._resolve_cb_userid(context),
                     failure=exc,
                 )
                 raise
@@ -252,10 +265,29 @@ class AuditMiddleware(Middleware):
                 arguments=arguments,
                 cid=cid,
                 real_userid=real_userid,
+                cb_userid=self._resolve_cb_userid(context),
                 failure=None,
                 result=result,
             )
             return result
+
+    def _resolve_cb_userid(self, context: Any) -> str | None:
+        """The Couchbase user this call ran as.
+
+        Asked *after* the call, so the provider has already obtained the
+        cluster token it used. Falls back to the static ``cb_userid`` when the
+        provider does not offer :data:`AUDIT_CLUSTER_USERID_CAPABILITY`, or
+        when asking fails: auditing must never break a call.
+        """
+        try:
+            ctx = getattr(context, "fastmcp_context", None)
+            provider = get_cluster_provider(ctx) if ctx is not None else None
+            report = getattr(provider, AUDIT_CLUSTER_USERID_CAPABILITY, None)
+            if callable(report):
+                return report()  # type: ignore[no-any-return]
+        except Exception:
+            logger.debug("Could not resolve the cluster identity", exc_info=True)
+        return self._cb_userid
 
     # -- emission ---------------------------------------------------------
 
@@ -267,6 +299,7 @@ class AuditMiddleware(Middleware):
         arguments: dict[str, Any] | None,
         cid: str | None,
         real_userid: dict[str, str],
+        cb_userid: str | None,
         failure: BaseException | None,
         result: Any = None,
     ) -> None:
@@ -328,6 +361,7 @@ class AuditMiddleware(Middleware):
                 arguments=arguments,
                 cid=cid,
                 real_userid=real_userid,
+                cb_userid=cb_userid,
                 confirmation=confirmation,
                 failure=failure,
                 result=result,
@@ -385,6 +419,7 @@ class AuditMiddleware(Middleware):
         arguments: dict[str, Any] | None,
         cid: str | None,
         real_userid: dict[str, str],
+        cb_userid: str | None,
         confirmation: str | None,
         failure: BaseException | None,
         result: Any,
@@ -428,7 +463,7 @@ class AuditMiddleware(Middleware):
                 else required_scope_for(event.operation_class)
             ),
             "ks": extract_keyspace(arguments),
-            "cb_userid": self._cb_userid,
+            "cb_userid": cb_userid,
             "confirmation": confirmation,
         }
         if not is_classified(tool_name, self._service_package):
@@ -449,4 +484,4 @@ class AuditMiddleware(Middleware):
         )
 
 
-__all__ = ["AuditMiddleware", "extract_keyspace"]
+__all__ = ["AUDIT_CLUSTER_USERID_CAPABILITY", "AuditMiddleware", "extract_keyspace"]

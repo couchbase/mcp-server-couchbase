@@ -65,7 +65,9 @@ def kv_error(error: Exception) -> dict[str, Any]:
         else:
             code = None
     message = kv_error_message(error)
-    return tool_error(message, code=code) if code else tool_error(message)
+    if code:
+        return tool_error(message, cause=error, code=code)
+    return tool_error(message, cause=error)
 
 
 def sdk_kv_options(
