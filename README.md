@@ -584,7 +584,7 @@ Instead of returning rows, `operational_insights_run_query_sync` and `operationa
 
 ## Agent Memory Server (preview)
 
-The `agent-memory` server is the start of the Couchbase Agent Memory integration. It is a skeleton for now: it does not connect to Agent Memory, takes no Agent Memory credentials, and has no Agent Memory tools. The only tool it serves is `get_server_configuration_status`.
+The `agent-memory` server is the start of the [Couchbase Agent Memory](https://docs.couchbase.com/agent-mem/current/about-agent-mem.html) integration. It is a skeleton for now: it does not connect to Agent Memory, takes no Agent Memory credentials, and has no Agent Memory tools. The only tool it serves is `get_server_configuration_status`.
 
 ```bash
 couchbase-mcp-server agent-memory --transport=http
