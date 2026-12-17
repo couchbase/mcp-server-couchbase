@@ -25,6 +25,9 @@ import pytest
 
 import cb_mcp
 import cb_mcp.utils.constants as consts
+from cb_mcp.servers.agent_memory.constants import (
+    FASTMCP_SERVER_NAME as AGENT_MEMORY_FASTMCP_SERVER_NAME,
+)
 from cb_mcp.servers.operational.constants import (
     FASTMCP_SERVER_NAME,
     OPERATIONAL_LOGGER_NAMESPACE,
@@ -188,6 +191,11 @@ def test_operational_insights_fastmcp_name_is_wire_visible():
     assert OPERATIONAL_INSIGHTS_FASTMCP_SERVER_NAME == "couchbase-operational-insights"
 
 
+def test_agent_memory_fastmcp_name_is_wire_visible():
+    """serverInfo.name for the Agent Memory server. Breaking for every connected client."""
+    assert AGENT_MEMORY_FASTMCP_SERVER_NAME == "couchbase-agent-memory"
+
+
 def test_configure_logging_attaches_to_the_root():
     """``configure_logging`` must target the same root the modules live under."""
     root = logging.getLogger(EXPECTED_LOGGER_ROOT)
@@ -254,6 +262,9 @@ def test_packages_import_in_any_order():
         "cb_mcp.servers.operational_insights",
         "cb_mcp.servers.operational_insights.spec",
         "cb_mcp.utils.operational_insights",
+        "cb_mcp.tools.agent_memory",
+        "cb_mcp.servers.agent_memory",
+        "cb_mcp.servers.agent_memory.spec",
     ):
         result = subprocess.run(
             [sys.executable, "-c", f"import {module}"],

@@ -23,6 +23,7 @@ import pytest
 from click.testing import CliRunner
 
 import mcp_server
+from cb_mcp.servers.agent_memory.spec import SPEC as AGENT_MEMORY_SPEC
 from cb_mcp.servers.operational.spec import SPEC as OPERATIONAL_SPEC
 from cb_mcp.servers.operational_insights.spec import SPEC as OPERATIONAL_INSIGHTS_SPEC
 from cb_mcp.utils.environment import (
@@ -39,6 +40,7 @@ SERVERS = [
     pytest.param(
         ["operational-insights"], OPERATIONAL_INSIGHTS_SPEC, id="operational-insights"
     ),
+    pytest.param(["agent-memory"], AGENT_MEMORY_SPEC, id="agent-memory"),
 ]
 
 # Keys the host puts into settings that are deliberately *not* reported.
@@ -53,6 +55,17 @@ DELIBERATELY_UNREPORTED: dict[str, set[str]] = {
     # servers/operational/spec.py's safe/secret key comment. Operational Insights's ServerSpec
     # correctly doesn't classify them, since it never reads them.
     "operational-insights": {
+        "embedding_provider",
+        "embedding_model",
+        "embedding_api_key",
+        "embedding_endpoint",
+        "embedding_aws_access_key_id",
+        "embedding_aws_secret_access_key",
+        "embedding_aws_region",
+    },
+    # Same reason as operational-insights: the embedding flags are on every
+    # server's CLI, but this server never reads them.
+    "agent-memory": {
         "embedding_provider",
         "embedding_model",
         "embedding_api_key",

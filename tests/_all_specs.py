@@ -12,8 +12,9 @@ Importable from any test subdirectory via ``pythonpath = ["tests"]`` in
 ``pyproject.toml``, the same mechanism ``tests/_test_env.py`` uses.
 """
 
+from cb_mcp.servers.agent_memory.spec import SPEC as AGENT_MEMORY_SPEC
 from cb_mcp.servers.operational.spec import SPEC as OPERATIONAL_SPEC
 from cb_mcp.servers.operational_insights.spec import SPEC as OPERATIONAL_INSIGHTS_SPEC
 
-ALL_SPECS = (OPERATIONAL_SPEC, OPERATIONAL_INSIGHTS_SPEC)
+ALL_SPECS = (OPERATIONAL_SPEC, OPERATIONAL_INSIGHTS_SPEC, AGENT_MEMORY_SPEC)
 SPEC_BY_ID = {spec.id: spec for spec in ALL_SPECS}

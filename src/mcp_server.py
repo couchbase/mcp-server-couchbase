@@ -11,22 +11,23 @@ managed deployments that have no command line at all (CONTRIBUTING.md,
 ``cb_mcp.utils.cli_params``, which does the mechanical translation from
 parsed Click params to configuration and says so in its own docstring.
 
-Two servers ship today, one Click subcommand each:
+Three servers ship today, one Click subcommand each:
 
   operational           the Couchbase cluster server. Also the *default*
                          subcommand, so a bare ``couchbase-mcp-server`` — which
                          is every published container's ENTRYPOINT and every
                          existing user config — still starts it.
   operational-insights  the Operational Insights server.
+  agent-memory          the Agent Memory server.
 
-Both subcommands have the same shape, because everything a server can differ
+All subcommands have the same shape, because everything a server can differ
 in is a parameter:
 
   1. ``@server_options(...)`` declares its entire flag surface — six shared
      option stacks in one canonical order, defined once, not per server.
   2. The body imports its spec and provider *lazily*. This is deliberate: a
      process must load only the SDK of the server it is actually running.
-  3. ``_start_server`` does everything else, identically for both.
+  3. ``_start_server`` does everything else, identically for all.
 
 To add a third server: write its ``ServerSpec`` and a provider satisfying
 ``cb_mcp.core.contracts.ProviderLifecycle`` (plus whatever service-specific
@@ -70,6 +71,10 @@ from cb_mcp.core.serving import (
     worker_log_file,
 )
 from cb_mcp.core.spec import ServerSpec
+from cb_mcp.servers.agent_memory.constants import (
+    DEFAULT_AGENT_MEMORY_LOG_FILE,
+    DEFAULT_AGENT_MEMORY_PORT,
+)
 from cb_mcp.servers.operational.constants import (
     DEFAULT_OPERATIONAL_LOG_FILE,
     DEFAULT_OPERATIONAL_PORT,
@@ -79,6 +84,7 @@ from cb_mcp.servers.operational_insights.constants import (
     DEFAULT_OPERATIONAL_INSIGHTS_PORT,
 )
 from cb_mcp.utils.cli_params import (
+    AGENT_MEMORY_CREDENTIALS,
     CLUSTER_CREDENTIALS,
     INSIGHTS_CREDENTIALS,
     CliParams,
@@ -145,10 +151,22 @@ def _load_operational_insights() -> _Server:
     )
 
 
+def _load_agent_memory() -> _Server:
+    from cb_mcp.servers.agent_memory.spec import SPEC  # noqa: PLC0415
+    from providers.agent_memory import AgentMemoryProvider  # noqa: PLC0415
+
+    return _Server(
+        SPEC,
+        AGENT_MEMORY_CREDENTIALS,
+        lambda settings: AgentMemoryProvider(settings=settings),
+    )
+
+
 #: Keyed by subcommand name, which is also what a worker is told to rebuild.
 _SERVERS: dict[str, Callable[[], _Server]] = {
     "operational": _load_operational,
     "operational-insights": _load_operational_insights,
+    "agent-memory": _load_agent_memory,
 }
 
 
@@ -405,6 +423,22 @@ def operational(**params: Any) -> None:
 def operational_insights(**params: Any) -> None:
     """Run the Couchbase Operational Insights MCP server."""
     _start_server("operational-insights", params)
+
+
+@main.command("agent-memory", short_help="Agent Memory server.")
+@server_options(
+    credentials=AGENT_MEMORY_CREDENTIALS,
+    default_port=DEFAULT_AGENT_MEMORY_PORT,
+    default_log_file=DEFAULT_AGENT_MEMORY_LOG_FILE,
+)
+# Also on the subcommand so `couchbase-mcp-server agent-memory --version` works.
+@click.version_option(
+    package_name="couchbase-mcp-server",
+    prog_name="couchbase-mcp-server agent-memory",
+)
+def agent_memory(**params: Any) -> None:
+    """Run the Couchbase Agent Memory MCP server."""
+    _start_server("agent-memory", params)
 
 
 if __name__ == "__main__":

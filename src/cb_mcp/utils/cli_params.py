@@ -77,6 +77,7 @@ from .logging import (
 from .query_limits import clamp_max_query_result_size
 
 __all__ = [
+    "AGENT_MEMORY_CREDENTIALS",
     "CLUSTER_CREDENTIALS",
     "INSIGHTS_CREDENTIALS",
     "CliParams",
@@ -167,6 +168,13 @@ INSIGHTS_CREDENTIALS = CredentialProfile(
     ),
     resolve=resolve_operational_insights_settings,
     log_warnings=warn_about_operational_insights_settings,
+)
+
+#: The Agent Memory server takes no backend credentials yet: an empty option
+#: stack and no settings keys. Replace this once it connects to a backend.
+AGENT_MEMORY_CREDENTIALS = CredentialProfile(
+    options=compose(),
+    settings_keys=(),
 )
 
 

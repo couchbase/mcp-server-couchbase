@@ -72,6 +72,7 @@ def _settings_from(lifespan) -> dict:
 SUBCOMMANDS = [
     pytest.param([], id="operational"),
     pytest.param(["operational-insights"], id="operational-insights"),
+    pytest.param(["agent-memory"], id="agent-memory"),
 ]
 
 

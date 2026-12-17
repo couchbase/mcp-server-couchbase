@@ -133,6 +133,23 @@ def test_operational_server_does_not_load_the_insights_sdk() -> None:
     )
 
 
+def test_agent_memory_server_loads_no_sdk() -> None:
+    """Importing the Agent Memory server's spec + provider loads neither SDK.
+
+    It has no backend SDK of its own yet, so any SDK showing up here means a
+    shared module it imports has a top-level SDK import.
+    """
+    loaded = _sdks_loaded_by(
+        "from cb_mcp.servers.agent_memory.spec import SPEC\n"
+        "from providers.agent_memory import AgentMemoryProvider\n"
+    )
+    assert not loaded, (
+        f"the Agent Memory server loaded {sorted(loaded)}; some module it "
+        "imports has a top-level SDK import (check shared modules under "
+        "cb_mcp/core and cb_mcp/utils)"
+    )
+
+
 def test_insights_server_does_not_load_the_couchbase_sdk() -> None:
     """Importing the Operational Insights server's spec + provider loads only the Operational Insights SDK.
 
