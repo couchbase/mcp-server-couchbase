@@ -110,9 +110,10 @@ The most common variables are below. Every option — including logging rotation
 | Variable | Description | Default |
 | --- | --- | --- |
 | `CB_CONNECTION_STRING` | Couchbase connection string | **Required** |
-| `CB_USERNAME` / `CB_PASSWORD` | Basic authentication | Required, unless using mTLS |
+| `CB_USERNAME` / `CB_PASSWORD` | Basic authentication | Required, unless using mTLS or cluster JWT |
 | `CB_CLIENT_CERT_PATH` / `CB_CLIENT_KEY_PATH` | mTLS authentication (used instead of username/password when set). Works for every tool, including those that call Couchbase's REST endpoints. Needs a `couchbases://` connection string. The key must be unencrypted; passphrase-protected keys are not supported | |
 | `CB_CA_CERT_PATH` | Root certificate for a self-signed/untrusted server certificate | |
+| `CB_MCP_CLUSTER_JWT_TOKEN_URL` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_AUDIENCE` | Authenticate to the cluster with a short-lived JWT from your identity provider instead of a password (all four required; `operational` only). Uses the client-credentials grant, or token exchange per user when OAuth is on. Needs a `couchbases://` connection string and cannot be combined with a password or client certificate. See [JWT authentication](https://github.com/couchbase/mcp-server-couchbase#jwt-authentication) | |
 | `CB_TLS_DISABLE_X509_STRICT` | Turn off only the strict X.509 check of the server certificate for the REST-based tools (the chain and host name are still verified). Strict checking is on by default. A private CA whose Basic Constraints extension is not marked critical is rejected on Python 3.13 and later (the official image); the recommended fix is to reissue the CA. **⚠️ WARNING: setting this to `true` is NOT advisable and is entirely at your own risk** (it weakens TLS protection against forged certificates and man-in-the-middle attacks) | `false` |
 | `CB_MCP_READ_ONLY_MODE` | When `true`, write tools are not loaded and modifying SQL++ is blocked | `true` |
 | `CB_MCP_TRANSPORT` | `stdio` or `http` | `stdio` |
@@ -197,7 +198,7 @@ Use port `8001` for `operational-insights`, or whatever `CB_MCP_PORT` is set to.
 
 ## OAuth 2.1
 
-In HTTP mode the server can validate bearer JWTs from any OAuth 2.1/OIDC provider that publishes a JWKS (Auth0, Okta, Keycloak, Cognito, Entra, …). Set `CB_MCP_OAUTH_JWT_JWKS_URI`, `CB_MCP_OAUTH_JWT_ISSUER` and `CB_MCP_OAUTH_JWT_AUDIENCE` (all three are required), and optionally `CB_MCP_OAUTH_MCP_BASE_URL` to publish Protected Resource Metadata. Tokens need the `couchbase-mcp:read` scope for read tools and `couchbase-mcp:write` for write tools. See the OAuth documentation for the [operational server](https://docs.couchbase.com/mcp-server/current/configuration/oauth-overview.html) and the [Operational Insights server](https://docs.couchbase.com/mcp-server/current/configuration-oi/oauth-overview-oi.html).
+In HTTP mode the server can validate bearer JWTs from any OAuth 2.1/OIDC provider that publishes a JWKS (Auth0, Okta, Keycloak, Cognito, Entra, …). Set `CB_MCP_OAUTH_JWT_JWKS_URI`, `CB_MCP_OAUTH_JWT_ISSUER` and `CB_MCP_OAUTH_JWT_AUDIENCE` (all three are required), and optionally `CB_MCP_OAUTH_MCP_BASE_URL` to publish Protected Resource Metadata. Tokens need the `couchbase-mcp:read` scope for read tools and `couchbase-mcp:write` for write tools. With the `CB_MCP_CLUSTER_JWT_*` settings also set, the `operational` server exchanges each caller's token and reaches the cluster as that user instead of one database user. See the OAuth documentation for the [operational server](https://docs.couchbase.com/mcp-server/current/configuration/oauth-overview.html) and the [Operational Insights server](https://docs.couchbase.com/mcp-server/current/configuration-oi/oauth-overview-oi.html).
 
 ## Tools
 

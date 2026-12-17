@@ -46,6 +46,8 @@ on:
         type: string
 
 env:
+  # Opting out of Reo telemetry
+  DO_NOT_TRACK: "1"
   CB_USERNAME: Administrator
   CB_PASSWORD: password
   CB_MCP_TEST_BUCKET: travel-sample

@@ -34,6 +34,7 @@ from ..audit import (
     warn_on_unauthenticated_http,
 )
 from ..audit.record import OUTCOME_ERROR, OUTCOME_SUCCESS
+from ..utils.cluster_auth_retry import wrap_with_cluster_auth_retry
 from ..utils.constants import (
     HEALTH_CHECK_PATH,
     LOGGER_NAMESPACE,
@@ -295,7 +296,9 @@ def build_app(
     # decides whether an unauthenticated caller is recorded as anonymous (http)
     # or as the local process owner (stdio); ``cb_userid`` records the single
     # backing identity every caller collapses onto, which is the gap this audit
-    # log exists to close.
+    # log exists to close. It is only the fallback: with cluster JWT there is
+    # no configured username, so the provider reports the identity per call
+    # (see AUDIT_CLUSTER_USERID_CAPABILITY).
     if audits:
         mcp.add_middleware(
             AuditMiddleware(
@@ -315,7 +318,11 @@ def build_app(
         annotations = spec.annotations.get(tool.__name__)
         tool_obj = FunctionTool.from_function(
             wrap_with_telemetry(
-                tool, server_id=spec.id, transport=str(settings.get("transport"))
+                # Inside telemetry, so one tool call still reports one event,
+                # with the outcome after any credential-refresh retry.
+                wrap_with_cluster_auth_retry(tool),
+                server_id=spec.id,
+                transport=str(settings.get("transport")),
             ),
             annotations=annotations,
         )

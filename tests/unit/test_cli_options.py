@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import couchbase
@@ -573,10 +574,136 @@ class TestOperationalInsightsAsyncQueryResultTimeout:
         cli_logger.warning.assert_not_called()
 
 
+class TestClusterJwtCli:
+    """Cluster-side JWT flags at the command boundary.
+
+    The exclusivity rule is the one that matters here: a deployment that
+    configured both cluster auth modes must be refused at startup rather than
+    silently preferring one, because the choice decides which identity every
+    cluster operation runs as.
+    """
+
+    _BASE: ClassVar[list[str]] = [
+        "--connection-string",
+        "couchbase://example",
+        "--username",
+        "u",
+        "--cluster-jwt-token-url",
+        "https://auth.example.com/oauth/token",
+        "--cluster-jwt-client-id",
+        "mcp-server",
+        "--cluster-jwt-client-secret",
+        "s3cret",
+        "--cluster-jwt-audience",
+        "couchbase-cluster",
+    ]
+
+    def test_combining_with_a_static_password_is_a_usage_error(self):
+        result = CliRunner().invoke(
+            mcp_server.main, [*self._BASE, "--password", "hunter2"]
+        )
+        assert result.exit_code == 2
+        assert "cannot be combined" in result.output
+
+    def test_partial_configuration_is_a_usage_error(self):
+        result = CliRunner().invoke(
+            mcp_server.main,
+            [
+                "--connection-string",
+                "couchbase://example",
+                "--username",
+                "u",
+                "--cluster-jwt-token-url",
+                "https://auth.example.com/oauth/token",
+            ],
+        )
+        assert result.exit_code == 2
+        assert "Incomplete cluster JWT configuration" in result.output
+
+    def test_the_secret_is_not_echoed_in_the_usage_error(self):
+        result = CliRunner().invoke(
+            mcp_server.main, [*self._BASE, "--password", "hunter2"]
+        )
+        assert "s3cret" not in result.output
+
+
+class TestClusterJwtIsOperationalOnly:
+    """Only the operational server can authenticate to its cluster with a JWT.
+
+    Regression (PR #389 review): the flags were composed for every server, so
+    Operational Insights listed them, and a shared environment carrying
+    ``CB_MCP_CLUSTER_JWT_*`` next to a password stopped it at startup with
+    "cannot be combined", although it never uses cluster JWT.
+    """
+
+    _JWT_ENV: ClassVar[dict[str, str]] = {
+        "CB_MCP_CLUSTER_JWT_TOKEN_URL": "https://auth.example.com/oauth/token",
+        "CB_MCP_CLUSTER_JWT_CLIENT_ID": "mcp-server",
+        "CB_MCP_CLUSTER_JWT_CLIENT_SECRET": "s3cret",
+        "CB_MCP_CLUSTER_JWT_AUDIENCE": "couchbase-cluster",
+    }
+
+    #: CliRunner overlays ``env`` on the process environment, so static
+    #: credentials set there (CI exports CB_PASSWORD) would leak in; None
+    #: unsets them so each test states its own credentials.
+    _NO_STATIC_CREDENTIALS: ClassVar[dict[str, None]] = {
+        "CB_PASSWORD": None,
+        "CB_CLIENT_CERT_PATH": None,
+        "CB_CLIENT_KEY_PATH": None,
+    }
+
+    @classmethod
+    def _settings(cls, argv: list[str], env: dict[str, str]) -> dict:
+        lifespan_fn, fake_mcp = _capture_lifespan(
+            argv, env={**cls._NO_STATIC_CREDENTIALS, **env}
+        )
+        captured: dict = {}
+
+        async def drive() -> None:
+            async with lifespan_fn(fake_mcp) as app_context:
+                captured.update(app_context.settings)
+
+        asyncio.run(drive())
+        return captured
+
+    def test_operational_lists_the_flags(self):
+        result = CliRunner().invoke(mcp_server.main, ["operational", "--help"])
+        assert "--cluster-jwt-token-url" in result.output
+
+    def test_operational_insights_does_not_list_the_flags(self):
+        result = CliRunner().invoke(mcp_server.main, ["operational-insights", "--help"])
+        assert result.exit_code == 0
+        assert "--cluster-jwt" not in result.output
+
+    def test_operational_insights_rejects_the_flags(self):
+        result = CliRunner().invoke(
+            mcp_server.main,
+            ["operational-insights", "--cluster-jwt-token-url", "https://x"],
+        )
+        assert result.exit_code == 2
+        assert "No such option" in result.output
+
+    def test_operational_insights_ignores_the_env_vars_next_to_a_password(self):
+        settings = self._settings(
+            ["operational-insights", "--username", "u", "--password", "hunter2"],
+            env=self._JWT_ENV,
+        )
+        assert settings["password"] == "hunter2"  # noqa: S105 - test fixture
+        assert not any(key.startswith("cluster_jwt") for key in settings)
+
+    def test_operational_still_reads_the_env_vars(self):
+        settings = self._settings(
+            ["operational", "--connection-string", "couchbases://example"],
+            env=self._JWT_ENV,
+        )
+        assert settings["cluster_jwt_enabled"] is True
+        assert settings["cluster_jwt_client_id"] == "mcp-server"
+
+
 class TestDisableX509StrictOption:
     """``CB_TLS_DISABLE_X509_STRICT`` / ``--disable-x509-strict`` reach settings.
 
-    ``rest_client_auth`` reads ``disable_x509_strict`` from settings, so
+    ``rest_client_tls`` reads ``disable_x509_strict`` from settings, so
     settings is where the value has to land. The unit tests on that function
     pass the boolean directly, which does not cover env-var parsing or the
     forwarding through ``CLUSTER_CREDENTIALS``. Strict checking must stay on

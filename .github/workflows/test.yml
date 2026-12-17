@@ -22,6 +22,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # Opting out of Reo telemetry
+  DO_NOT_TRACK: "1"
   # Default test credentials for Couchbase
   CB_USERNAME: Administrator
   CB_PASSWORD: password
@@ -303,6 +305,7 @@ jobs:
               -e CB_MCP_PORT=$CB_MCP_PORT \
               -e CB_MCP_READ_ONLY_MODE=$CB_MCP_READ_ONLY_MODE \
               -e CB_MCP_WORKERS=$CB_MCP_WORKERS \
+              -e DO_NOT_TRACK=$DO_NOT_TRACK \
               mcp-server-test:latest
 
           elif [[ "${{ matrix.server_binary }}" == "pypi" ]]; then
