@@ -30,6 +30,11 @@ dependencies = [
     # TODO(agent-memory): decide before release whether to keep the marker or
     # raise requires-python to >=3.12.
     "couchbase-agent-memory>=1.1.0,<2.0.0; python_version >= '3.12'",
+    # Metrics export (OTEL_METRICS_EXPORTER=otlp). OTLP over HTTP rather than the
+    # "opentelemetry-exporter-otlp" meta-package, which also pulls in grpcio.
+    # The SDK pins a matching opentelemetry-api.
+    "opentelemetry-sdk>=1.30.0,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.30.0,<2.0.0",
     "openai>=3.0.0,<4.0.0",
     # Imported directly by the --workers supervisor (src/mcp_server.py), so
     # declared rather than relied on through fastmcp/mcp. Lower bound matches

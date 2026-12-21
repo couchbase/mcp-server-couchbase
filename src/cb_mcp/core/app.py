@@ -44,6 +44,7 @@ from ..utils.constants import (
 )
 from ..utils.context import AppContext
 from ..utils.environment import log_environment_info
+from ..utils.otel_metrics import start_metrics, stop_metrics
 from ..utils.telemetry import send_install_ping, wrap_with_telemetry
 from ..version import server_version
 from .contracts import ProviderLifecycle
@@ -228,6 +229,9 @@ def build_app(
         log_environment_info(transport, run_settings, spec)
         if send_startup_ping:
             send_install_ping(transport, server_id=spec.id)
+        # Started here, in the lifespan, so each ``--workers`` process gets its
+        # own provider and the supervisor gets none. Shut down in ``finally``.
+        metrics_provider = start_metrics(spec.id)
         # Built inside the try, not before it: ``provider_factory`` opens a
         # connection and can fail, and auditing has already started by this
         # point — with a sink open, a writer thread running and the
@@ -259,6 +263,10 @@ def build_app(
         finally:
             if app_context is not None and app_context.cluster_provider:
                 app_context.cluster_provider.close()
+            # Flushes the last export. After the provider closes, so metrics
+            # recorded while shutting down are still sent.
+            if metrics_provider is not None:
+                stop_metrics(metrics_provider)
             # Recorded before the sink closes so the stop record is the last
             # line written. A process killed outright leaves no stop record;
             # its absence means "not a clean shutdown", not "tampered with".

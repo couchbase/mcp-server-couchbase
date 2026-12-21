@@ -36,6 +36,7 @@ Full documentation: [docs.couchbase.com/mcp-server](https://docs.couchbase.com/m
   - [OAuth 2.1 Authorization](#oauth-21-authorization)
   - [Logging](#logging)
   - [Auditing](#auditing)
+  - [Metrics (OpenTelemetry)](#metrics-opentelemetry)
 - [Client Setup](#client-setup)
 - [Docker](#docker)
 - [Troubleshooting](#troubleshooting)
@@ -848,6 +849,42 @@ Records are JSON Lines using the same field vocabulary as Couchbase Server and S
 - **Tool arguments** — recorded only with `CB_MCP_AUDIT_LOG_TOOL_ARGS=true`, which warns at startup. There is no redaction in this release, so arguments, including full document bodies, are written verbatim.
 
 </details>
+
+### Metrics (OpenTelemetry)
+
+The server can export metrics over [OpenTelemetry](https://opentelemetry.io/) (OTLP over HTTP). It is **off by default**, and every server (operational, Operational Insights, Agent Memory) supports it. There are no settings of our own: it is turned on and configured entirely with the standard OpenTelemetry environment variables.
+
+```bash
+OTEL_METRICS_EXPORTER=otlp \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
+OTEL_SERVICE_NAME=my-mcp-server \
+couchbase-mcp-server --transport http
+```
+
+Metrics start only when `OTEL_METRICS_EXPORTER` includes `otlp`. This differs from the OpenTelemetry specification, where the default is `otlp`: unset, empty or `none` means metrics are off here. Only `otlp` is supported, and any other exporter in the list is reported in a warning and ignored.
+
+The exporter is configured with the OpenTelemetry SDK's standard [environment variables](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/), which the SDK reads itself:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`) | `http://localhost:4318` | Collector address. `/v1/metrics` is appended to the generic one |
+| `OTEL_EXPORTER_OTLP_HEADERS` (or `..._METRICS_HEADERS`) | none | Extra request headers, `key1=value1,key2=value2`. Typically an API key |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | none | `gzip` or `none` |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10` (seconds) | Timeout for one export, including retries |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE`, `..._CLIENT_CERTIFICATE`, `..._CLIENT_KEY` | none | TLS: server CA, and a client certificate and key for mTLS |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` (ms) | Time between exports |
+| `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` (ms) | Maximum time to export one batch |
+| `OTEL_SERVICE_NAME` | `couchbase-mcp-server` | The `service.name` resource attribute |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | Extra resource attributes, `key1=value1,key2=value2` |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` | `cumulative`, `delta` or `lowmemory` (a Python SDK variable, not in the specification) |
+| `OTEL_SDK_DISABLED` | `false` | `true` turns every metric into a no-op, even with `OTEL_METRICS_EXPORTER=otlp` |
+
+Not used: sampling variables (`OTEL_TRACES_SAMPLER*`) apply to traces only. Metrics are exported over OTLP/HTTP only, so `OTEL_EXPORTER_OTLP_PROTOCOL` has no effect.
+
+Every metric carries these resource attributes: `service.name`, `service.version`, `mcp.server.id` (which server this is) and `service.instance.id` (a fresh id per process, so the processes of a `--workers` deployment stay separate). All metrics are per process.
+
+| Metric | Type | Unit | Description |
+| --- | --- | --- | --- |
 
 ## Client Setup
 
