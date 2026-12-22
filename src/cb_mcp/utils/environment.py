@@ -145,6 +145,24 @@ def _redacted_settings(
     return redacted
 
 
+def otel_report(server_settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The OpenTelemetry metrics configuration, safe to report.
+
+    What the ``CB_MCP_OTEL_*`` settings say, taken from the same projection the
+    environment record uses, so the headers (usually an API key) can only ever
+    appear as ``otel_exporter_otlp_headers_configured``. A ``None`` means the
+    setting was not given and the standard ``OTEL_*`` variable or the SDK default
+    applies. Used by the status tool and the audit configuration record.
+    """
+    report = {
+        key: value
+        for key, value in _redacted_settings(server_settings).items()
+        if key.startswith("otel_")
+    }
+    report["otel_enabled"] = bool(report["otel_enabled"])
+    return report
+
+
 def log_environment_info(
     transport: str,
     server_settings: Mapping[str, Any],

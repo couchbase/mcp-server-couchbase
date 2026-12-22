@@ -45,7 +45,7 @@ from ..utils.constants import (
     STREAMABLE_HTTP_TRANSPORT,
 )
 from ..utils.context import AppContext
-from ..utils.environment import log_environment_info
+from ..utils.environment import log_environment_info, otel_report
 from ..utils.telemetry import send_install_ping, wrap_with_telemetry
 from ..version import server_version
 from .contracts import ProviderLifecycle
@@ -116,6 +116,10 @@ def _start_audit(
         # permanent, and claiming a file sink that failed to open would tell an
         # auditor records were on disk when none were.
         audit_config=audit.config.as_dict(),
+        # Metrics export sends tool names, timings and error rates to an
+        # endpoint the operator chose, so whether it is on and where it points
+        # is part of what was in force. Never the headers.
+        otel_config=otel_report(settings),
     )
     return audit.config
 

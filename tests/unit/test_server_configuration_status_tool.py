@@ -147,6 +147,39 @@ def test_configuration_status_oauth_defaults_when_unset():
     assert config["oauth_mcp_base_url"] is None
 
 
+def test_configuration_status_reports_the_metrics_settings():
+    """The CB_MCP_OTEL_* settings are reported, and the headers never are."""
+    ctx = _make_ctx(
+        {
+            "otel_enabled": True,
+            "otel_exporter_otlp_endpoint": "http://collector:4318",
+            "otel_exporter_otlp_headers": "authorization=Bearer s3cr3t",
+            "otel_service_name": "mcp-prod",
+            "otel_metric_export_interval": 15000,
+            "otel_metric_export_timeout": 5000,
+        }
+    )
+
+    payload = get_server_configuration_status(ctx)
+    config = payload["configuration"]
+
+    assert config["otel_enabled"] is True
+    assert config["otel_exporter_otlp_endpoint"] == "http://collector:4318"
+    assert config["otel_service_name"] == "mcp-prod"
+    assert config["otel_metric_export_interval"] == 15000
+    assert config["otel_metric_export_timeout"] == 5000
+    assert config["otel_exporter_otlp_headers_configured"] is True
+    assert "s3cr3t" not in str(payload)
+
+
+def test_configuration_status_metrics_default_to_off():
+    config = get_server_configuration_status(_make_ctx())["configuration"]
+
+    assert config["otel_enabled"] is False
+    assert config["otel_exporter_otlp_endpoint"] is None
+    assert config["otel_exporter_otlp_headers_configured"] is False
+
+
 def test_logging_block_passed_through_from_lifespan_context():
     """The tool surfaces whatever shape AppContext.logging_config carries.
 

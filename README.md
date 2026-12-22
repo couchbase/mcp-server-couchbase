@@ -256,7 +256,7 @@ Write tools (marked ✏️) are **not loaded** while [read-only mode](#read-only
 
 | Tool | Description |
 | --- | --- |
-| `get_server_configuration_status` | Server status and configuration without connecting to the cluster: read-only mode, disabled/confirmation-required tools, OAuth, logging and audit counters |
+| `get_server_configuration_status` | Server status and configuration without connecting to the cluster: read-only mode, disabled/confirmation-required tools, OAuth, [metrics](#metrics-opentelemetry) settings, logging and audit counters |
 | `test_cluster_connection` | Check the cluster credentials by connecting to the cluster |
 | `get_cluster_health_and_services` | Cluster health and running services, optionally filtered via `service_types` |
 | `get_client_connectivity_report` | The SDK's cached connection diagnostics, without active network probing |
