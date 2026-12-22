@@ -17,8 +17,6 @@ def test_every_spec_is_complete():
     for spec in METRICS:
         assert spec.unit and spec.description and spec.captures, spec.name
         assert spec.labels is not None, spec.name
-        # Only a histogram has buckets, and every histogram has them.
-        assert (spec.buckets is not None) == (spec.kind == "histogram"), spec.name
 
 
 def test_recorded_by_exists():

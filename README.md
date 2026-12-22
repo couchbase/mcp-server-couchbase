@@ -893,6 +893,7 @@ Every metric carries these resource attributes: `service.name`, `service.version
 
 | Metric | Type | Unit | Description |
 | --- | --- | --- | --- |
+| `mcp.tool.duration` | Histogram | `s` | Time taken by a tool call, from the server receiving it to the result or error, including any wait for a worker thread. Labels: `tool_name`, `status` (`error` when the call raised or returned `{"status": "error"}` or `{"success": false}`, else `success`), `category` (the tool's category, such as `document-kv`). The histogram's count gives the number of calls, split by `status` |
 
 ## Client Setup
 

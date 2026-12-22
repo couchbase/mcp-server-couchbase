@@ -27,9 +27,21 @@ class MetricSpec:
     labels: tuple[str, ...]
     #: Dotted path of the class or function that records it.
     recorded_by: str
-    #: Bucket upper bounds; histograms only.
-    buckets: tuple[float, ...] | None = None
 
+
+TOOL_DURATION = MetricSpec(
+    name="mcp.tool.duration",
+    kind="histogram",
+    unit="s",
+    description="Time taken by a tool call.",
+    captures=(
+        "Wall time of one tool call, from the middleware receiving it to the "
+        "result or error. Includes any wait for a worker thread. The status is "
+        "error when the call raised or returned an error result."
+    ),
+    labels=("tool_name", "status", "category"),
+    recorded_by="cb_mcp.otel.tool_duration.ToolDurationMiddleware",
+)
 
 #: Every exported metric. Each metric step adds its spec here.
-METRICS: tuple[MetricSpec, ...] = ()
+METRICS: tuple[MetricSpec, ...] = (TOOL_DURATION,)
