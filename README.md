@@ -453,6 +453,12 @@ The [Operational Insights server](#operational-insights-server) accepts the same
 | `CB_MCP_AUDIT_LOG_RETENTION_MAX_BACKUPS` | `--audit-log-retention-max-backups` | Rotated backups retained **per audit file**, excluding the live file. Backups are gzipped. `0` keeps none. This bounds one file, not the directory — see [Auditing](#auditing) | `10` |
 | `CB_MCP_AUDIT_LOG_TOOL_ARGS` | `--audit-log-tool-args` | Record tool argument values in the audit log. **Off by default** — there is no redaction in this release, so enabling it writes arguments verbatim, including full document bodies | `false` |
 | `CB_MCP_AUDIT_LOG_DISABLED_EVENTS` | `--audit-log-disabled-events` | Audit events to suppress: comma-separated numeric event ids (e.g. `61490,61492`), or a file with one id per line. Only filterable events can be suppressed | None |
+| `CB_MCP_OTEL_ENABLED` | `--otel-enabled` | Export OpenTelemetry metrics over OTLP (see [Metrics](#metrics-opentelemetry)). Overrides `OTEL_SDK_DISABLED` | `false` |
+| `CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT` | `--otel-exporter-otlp-endpoint` | Collector base URL; `/v1/metrics` is appended. Overrides `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` |
+| `CB_MCP_OTEL_EXPORTER_OTLP_HEADERS` | `--otel-exporter-otlp-headers` | Export request headers, `key1=value1,key2=value2` (typically an API key). Overrides `OTEL_EXPORTER_OTLP_HEADERS`. Never logged | None |
+| `CB_MCP_OTEL_SERVICE_NAME` | `--otel-service-name` | The `service.name` of the exported metrics. Overrides `OTEL_SERVICE_NAME` | `couchbase-mcp-server` |
+| `CB_MCP_OTEL_METRIC_EXPORT_INTERVAL` | `--otel-metric-export-interval` | Milliseconds between exports. Overrides `OTEL_METRIC_EXPORT_INTERVAL` | `60000` |
+| `CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT` | `--otel-metric-export-timeout` | Milliseconds allowed for one export. Overrides `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` |
 | `CB_MCP_EMBEDDING_MODEL_PROVIDER` | `--embedding-model-provider` | Embedding provider for `run_vector_query` / `run_vector_search`: one of `capella`, `openai`, `cohere`, `voyage`, `bedrock`. Unset disables both tools' embedding step until configured — see [Embedding Provider Configuration](#embedding-providers) | None |
 | `CB_MCP_EMBEDDING_MODEL` | `--embedding-model` | Model name/ID for the configured embedding provider | None |
 | `CB_MCP_EMBEDDING_MODEL_API_KEY` | `--embedding-model-api-key` | API key for the configured provider. Not used by `bedrock` (uses the AWS credential chain / `CB_MCP_EMBEDDING_MODEL_AWS_*` instead) | None |
@@ -852,18 +858,20 @@ Records are JSON Lines using the same field vocabulary as Couchbase Server and S
 
 ### Metrics (OpenTelemetry)
 
-The server can export metrics over [OpenTelemetry](https://opentelemetry.io/) (OTLP over HTTP). It is **off by default**, and every server (operational, Operational Insights, Agent Memory) supports it. There are no settings of our own: it is turned on and configured entirely with the standard OpenTelemetry environment variables.
+The server can export metrics over [OpenTelemetry](https://opentelemetry.io/) (OTLP over HTTP). It is **off by default**, and every server (operational, Operational Insights, Agent Memory) supports it.
 
 ```bash
-OTEL_METRICS_EXPORTER=otlp \
-OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
-OTEL_SERVICE_NAME=my-mcp-server \
+CB_MCP_OTEL_ENABLED=true \
+CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
+CB_MCP_OTEL_SERVICE_NAME=my-mcp-server \
 couchbase-mcp-server --transport http
 ```
 
-Metrics start only when `OTEL_METRICS_EXPORTER` includes `otlp`. This differs from the OpenTelemetry specification, where the default is `otlp`: unset, empty or `none` means metrics are off here. Only `otlp` is supported, and any other exporter in the list is reported in a warning and ignored.
+Metrics start only when `CB_MCP_OTEL_ENABLED` is true. The standard `OTEL_METRICS_EXPORTER` is not read.
 
-The exporter is configured with the OpenTelemetry SDK's standard [environment variables](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/), which the SDK reads itself:
+Each `CB_MCP_OTEL_*` setting is the standard OpenTelemetry variable with `CB_MCP_` in front (the on/off switch is the one exception). They are listed in the [All Options table](#all-options). When one is set it overrides the standard variable, and a warning is logged if the standard variable is set too. `CB_MCP_OTEL_ENABLED=true` also overrides `OTEL_SDK_DISABLED=true`. Everything else is configured with the standard variables, which the SDK reads itself.
+
+The standard [environment variables](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/) that apply:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -877,7 +885,7 @@ The exporter is configured with the OpenTelemetry SDK's standard [environment va
 | `OTEL_SERVICE_NAME` | `couchbase-mcp-server` | The `service.name` resource attribute |
 | `OTEL_RESOURCE_ATTRIBUTES` | none | Extra resource attributes, `key1=value1,key2=value2` |
 | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` | `cumulative`, `delta` or `lowmemory` (a Python SDK variable, not in the specification) |
-| `OTEL_SDK_DISABLED` | `false` | `true` turns every metric into a no-op, even with `OTEL_METRICS_EXPORTER=otlp` |
+| `OTEL_SDK_DISABLED` | `false` | `true` turns every metric into a no-op, unless `CB_MCP_OTEL_ENABLED=true` |
 
 Not used: sampling variables (`OTEL_TRACES_SAMPLER*`) apply to traces only. Metrics are exported over OTLP/HTTP only, so `OTEL_EXPORTER_OTLP_PROTOCOL` has no effect.
 

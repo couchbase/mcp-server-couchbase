@@ -82,6 +82,13 @@ _SAFE_SETTINGS_KEYS = (
     "oauth_mcp_base_url",
     "oauth_scope_read_label",
     "oauth_scope_write_label",
+    # OpenTelemetry metrics. The endpoint is a collector address, not a
+    # credential; the headers (usually an API key) are presence-only below.
+    "otel_enabled",
+    "otel_exporter_otlp_endpoint",
+    "otel_service_name",
+    "otel_metric_export_interval",
+    "otel_metric_export_timeout",
 )
 
 # Settings whose presence is diagnostically useful but whose values are
@@ -92,6 +99,7 @@ _SAFE_SETTINGS_KEYS = (
 _PRESENCE_ONLY_KEYS = (
     "password",
     "ca_cert_path",
+    "otel_exporter_otlp_headers",
 )
 
 

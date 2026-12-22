@@ -231,7 +231,7 @@ def build_app(
             send_install_ping(transport, server_id=spec.id)
         # Started here, in the lifespan, so each ``--workers`` process gets its
         # own provider and the supervisor gets none. Shut down in ``finally``.
-        metrics_provider = start_metrics(spec.id)
+        metrics_provider = start_metrics(spec.id, settings)
         # Built inside the try, not before it: ``provider_factory`` opens a
         # connection and can fail, and auditing has already started by this
         # point — with a sink open, a writer thread running and the

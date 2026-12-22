@@ -1,16 +1,17 @@
 """OpenTelemetry metrics export.
 
-Installs a global ``MeterProvider`` that pushes metrics over OTLP, when the
-operator asks for it with the standard ``OTEL_METRICS_EXPORTER=otlp``. Until
-then nothing is installed and ``opentelemetry.metrics.get_meter`` hands back a
-no-op meter, so code that records a metric needs no "is it enabled" check:
-instruments created before (or without) a provider are inert, and start
-recording once one is set.
+Installs a global ``MeterProvider`` that pushes metrics over OTLP. Until then
+nothing is installed and ``opentelemetry.metrics.get_meter`` hands back a no-op
+meter, so code that records a metric needs no "is it enabled" check.
 
-There are no settings of our own. The exporter is configured through the SDK's
-standard environment variables (``OTEL_EXPORTER_OTLP_ENDPOINT``,
-``OTEL_EXPORTER_OTLP_HEADERS``, ``OTEL_SERVICE_NAME``,
-``OTEL_METRIC_EXPORT_INTERVAL``, ...), which it reads itself.
+The SDK reads its configuration from the standard ``OTEL_*`` environment
+variables. Each ``CB_MCP_OTEL_*`` setting is one of those variables with a
+``CB_MCP_`` prefix (the on/off switch ``CB_MCP_OTEL_ENABLED`` is the exception),
+so a setting that is set is handed to the SDK explicitly (which beats the
+environment), with a warning if the standard variable holds something else.
+
+Metrics are off unless ``CB_MCP_OTEL_ENABLED`` is true. ``OTEL_METRICS_EXPORTER``
+is not read: it belongs to the SDK's auto-configuration, which this does not use.
 
 Not to be confused with :mod:`cb_mcp.utils.telemetry`, which sends Reo.dev
 usage pings.
@@ -22,12 +23,16 @@ server from starting.
 import logging
 import os
 import uuid
+from collections.abc import Mapping
+from typing import Any
+from unittest.mock import patch
 
 from opentelemetry import metrics
 from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
+from opentelemetry.util.re import parse_env_headers
 
 from ..version import server_version
 from .constants import LOGGER_NAMESPACE
@@ -36,68 +41,88 @@ logger = logging.getLogger(f"{LOGGER_NAMESPACE}.utils.otel_metrics")
 
 DEFAULT_SERVICE_NAME = "couchbase-mcp-server"
 
-#: The standard variable that selects metric exporters. Unlike the OpenTelemetry
-#: specification, whose default is ``otlp``, an unset value means *off* here:
-#: metrics are opt-in.
-_EXPORTER_ENV = "OTEL_METRICS_EXPORTER"
 
+def _warn_on_clashes(settings: Mapping[str, Any]) -> None:
+    """Warn for each ``otel_*`` setting whose standard variable is also set.
 
-def _metrics_requested() -> bool:
-    """Whether ``OTEL_METRICS_EXPORTER`` asks for OTLP metrics.
-
-    A comma-separated list, as in the specification. Only ``otlp`` is
-    supported; any other exporter in the list is reported and ignored.
+    ``CB_MCP_OTEL_X_Y`` is the standard ``OTEL_X_Y``, so the setting ``otel_x_y``
+    names the variable once upper-cased. Values are not compared: being set in
+    both places is the clash. The setting wins, because it is passed to the SDK
+    explicitly, which beats the environment.
     """
-    exporters = [
-        name.strip().lower()
-        for name in os.environ.get(_EXPORTER_ENV, "").split(",")
-        if name.strip()
-    ]
-    unsupported = [name for name in exporters if name not in ("otlp", "none")]
-    if unsupported:
-        logger.warning(
-            "%s lists %s, which this server does not support; only 'otlp' is.",
-            _EXPORTER_ENV,
-            ", ".join(unsupported),
-        )
-    return "otlp" in exporters
+    for key, value in settings.items():
+        if key.startswith("otel_") and key != "otel_enabled" and value is not None:
+            name = key.upper()
+            if name in os.environ:
+                logger.warning("CB_MCP_%s is set, so %s is ignored.", name, name)
 
 
-def start_metrics(server_id: str):  # type: ignore[no-untyped-def]
+def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[no-untyped-def]
     """Install the OTLP ``MeterProvider`` and return it.
 
-    Returns ``None`` when metrics were not asked for (see
-    :func:`_metrics_requested`) or when setup failed. Setup problems are
-    logged, not raised.
+    Returns ``None`` when ``CB_MCP_OTEL_ENABLED`` is not true or setup failed.
+    Problems are logged, not raised.
     """
-    if not _metrics_requested():
+    if not settings.get("otel_enabled"):
         return None
+    _warn_on_clashes(settings)
+
+    endpoint = settings.get("otel_exporter_otlp_endpoint")
+    headers = settings.get("otel_exporter_otlp_headers")
+    attributes = {
+        "service.version": server_version(),
+        # Per process, so the workers of a --workers deployment do not export
+        # colliding series.
+        "service.instance.id": str(uuid.uuid4()),
+        "mcp.server.id": server_id,
+    }
+    if settings.get("otel_service_name"):
+        attributes[SERVICE_NAME] = settings["otel_service_name"]
 
     try:
-        resource = Resource.create(
-            {
-                "service.version": server_version(),
-                # Per process, so the workers of a --workers deployment do not
-                # export colliding series.
-                "service.instance.id": str(uuid.uuid4()),
-                "mcp.server.id": server_id,
-            }
+        # A None argument leaves that value to the SDK's own OTEL_* variable.
+        reader = PeriodicExportingMetricReader(
+            OTLPMetricExporter(
+                endpoint=f"{endpoint.rstrip('/')}/v1/metrics" if endpoint else None,
+                headers=parse_env_headers(headers, liberal=True) if headers else None,
+            ),
+            export_interval_millis=settings.get("otel_metric_export_interval"),
+            export_timeout_millis=settings.get("otel_metric_export_timeout"),
         )
+        resource = Resource.create(attributes)
         # Resource.create() reads OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES.
-        # Only when neither names the service does it fall back to
+        # Only when nothing names the service does it fall back to
         # "unknown_service", which is replaced with our own default.
         if str(resource.attributes.get(SERVICE_NAME, "")).startswith("unknown_service"):
             resource = resource.merge(Resource({SERVICE_NAME: DEFAULT_SERVICE_NAME}))
-        provider = MeterProvider(
-            resource=resource,
-            metric_readers=[PeriodicExportingMetricReader(OTLPMetricExporter())],
-        )
+        # The MeterProvider reads OTEL_SDK_DISABLED in its constructor and takes
+        # no argument for it, so an explicit CB_MCP_OTEL_ENABLED=true hides the
+        # variable for that one call. patch.dict restores the environment after,
+        # even if the constructor raises.
+        if os.environ.get("OTEL_SDK_DISABLED", "").strip().lower() == "true":
+            logger.warning("CB_MCP_OTEL_ENABLED overrides OTEL_SDK_DISABLED=true.")
+        with patch.dict(os.environ):
+            os.environ.pop("OTEL_SDK_DISABLED", None)
+            provider = MeterProvider(resource=resource, metric_readers=[reader])
         metrics.set_meter_provider(provider)
     except Exception:
         logger.error("Failed to start OpenTelemetry metrics", exc_info=True)
         return None
 
-    logger.info("OpenTelemetry metrics enabled for server '%s'", server_id)
+    # Only what the CB_MCP_OTEL_* settings gave is reported here. The rest comes
+    # from the standard OTEL_* variables or the SDK's defaults.
+    configured = {
+        key: value
+        for key, value in settings.items()
+        if key.startswith("otel_") and value is not None
+    }
+    if headers:
+        configured["otel_exporter_otlp_headers"] = "<set>"  # never the value
+    logger.info(
+        "OpenTelemetry metrics enabled for server '%s'; set by CB_MCP_OTEL_*: %s",
+        server_id,
+        configured,
+    )
     return provider
 
 

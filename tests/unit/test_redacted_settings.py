@@ -91,6 +91,12 @@ def test_secret_paths_redacted_to_presence_booleans():
         "embedding_model": None,
         "embedding_endpoint": None,
         "embedding_aws_region": None,
+        # OpenTelemetry metrics: safe keys absent in input → None
+        "otel_enabled": None,
+        "otel_exporter_otlp_endpoint": None,
+        "otel_service_name": None,
+        "otel_metric_export_interval": None,
+        "otel_metric_export_timeout": None,
         # presence-only keys: values redacted to booleans
         "password_configured": True,
         "ca_cert_path_configured": True,
@@ -100,6 +106,7 @@ def test_secret_paths_redacted_to_presence_booleans():
         "embedding_api_key_configured": False,
         "embedding_aws_access_key_id_configured": False,
         "embedding_aws_secret_access_key_configured": False,
+        "otel_exporter_otlp_headers_configured": False,
     }
 
 
