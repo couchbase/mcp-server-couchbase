@@ -43,5 +43,18 @@ TOOL_DURATION = MetricSpec(
     recorded_by="cb_mcp.otel.tool_duration.ToolDurationMiddleware",
 )
 
+TOOL_ACTIVE = MetricSpec(
+    name="mcp.tool.active",
+    kind="up_down_counter",
+    unit="{call}",
+    description="Tool calls running right now in this process.",
+    captures=(
+        "Calls that have entered the middleware and not yet returned or raised: "
+        "current concurrency, including calls waiting for a worker thread."
+    ),
+    labels=(),
+    recorded_by="cb_mcp.otel.tool_active.ToolActiveMiddleware",
+)
+
 #: Every exported metric. Each metric step adds its spec here.
-METRICS: tuple[MetricSpec, ...] = (TOOL_DURATION,)
+METRICS: tuple[MetricSpec, ...] = (TOOL_DURATION, TOOL_ACTIVE)

@@ -35,6 +35,7 @@ from ..audit import (
 )
 from ..audit.record import OUTCOME_ERROR, OUTCOME_SUCCESS
 from ..otel import start_metrics, stop_metrics
+from ..otel.tool_active import ToolActiveMiddleware
 from ..otel.tool_duration import ToolDurationMiddleware
 from ..utils.cluster_auth_retry import wrap_with_cluster_auth_retry
 from ..utils.constants import (
@@ -297,7 +298,10 @@ def build_app(
         lifespan=app_lifespan,
         auth=auth,
         # Outermost, so a duration is what the client waits, audit included.
-        middleware=[ToolDurationMiddleware(spec, settings)],
+        middleware=[
+            ToolDurationMiddleware(spec, settings),
+            ToolActiveMiddleware(settings),
+        ],
     )
     _add_health_check(mcp, spec)
 

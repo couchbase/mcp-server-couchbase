@@ -13,6 +13,7 @@ from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from cb_mcp.core.app import build_app
 from cb_mcp.otel.catalog import TOOL_DURATION
+from cb_mcp.otel.tool_active import ToolActiveMiddleware
 from cb_mcp.otel.tool_duration import TOOL_DURATION_BUCKETS, ToolDurationMiddleware
 
 SPEC = SimpleNamespace(
@@ -162,12 +163,12 @@ async def test_records_nothing_when_metrics_are_off(enabled):
 
 
 @pytest.mark.parametrize("spec", ALL_SPECS, ids=lambda s: s.id)
-def test_every_server_registers_the_middleware_once(spec):
+def test_every_server_registers_the_metrics_middleware_once(spec):
     mcp = build_app(
         spec,
         tools=[],
         settings={"transport": "http"},
         provider_factory=MagicMock,
     )
-    ours = [m for m in mcp.middleware if isinstance(m, ToolDurationMiddleware)]
-    assert len(ours) == 1
+    for cls in (ToolDurationMiddleware, ToolActiveMiddleware):
+        assert len([m for m in mcp.middleware if isinstance(m, cls)]) == 1
