@@ -76,20 +76,39 @@ PROCESS_CPU_UTILIZATION = MetricSpec(
     recorded_by="cb_mcp.otel.process_cpu.register_process_cpu",
 )
 
+PROCESS_MEMORY_USAGE = MetricSpec(
+    name="process.memory.usage",
+    kind="observable_gauge",
+    unit="MiBy",
+    description=(
+        "Physical memory held by this process (resident set size), in megabytes "
+        "(1 MB = 2^20 bytes). A steady climb over time points to a leak."
+    ),
+    captures=(
+        "Resident set size of this process at the time of the export: memory "
+        "currently in RAM, not swapped out. Not whole-machine memory."
+    ),
+    labels=(),
+    recorded_by="cb_mcp.otel.process_memory.register_process_memory",
+)
+
 #: Every exported metric. Each metric step adds its spec here.
 METRICS: tuple[MetricSpec, ...] = (
     TOOL_DURATION,
     TOOL_ACTIVE,
     PROCESS_CPU_UTILIZATION,
+    PROCESS_MEMORY_USAGE,
 )
 
 
 def register_observable_metrics(meter: Meter) -> None:
     """Register the metrics the exporter reads, rather than ones recorded per call.
 
-    These are values we can only look up (process CPU), not events we can catch.
+    These are values we can only look up (process CPU and memory), not events we can catch.
     Imported here because the metric's module imports this one for its spec.
     """
     from .process_cpu import register_process_cpu  # noqa: PLC0415
+    from .process_memory import register_process_memory  # noqa: PLC0415
 
     register_process_cpu(meter)
+    register_process_memory(meter)
