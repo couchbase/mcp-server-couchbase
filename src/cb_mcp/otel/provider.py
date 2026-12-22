@@ -28,15 +28,25 @@ from typing import Any
 from unittest.mock import patch
 
 from opentelemetry import metrics
-from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.util.re import parse_env_headers
 
 from ..utils.constants import LOGGER_NAMESPACE
 from ..version import server_version
 from .metrics_catalog import METRICS
+
+# The SDK and the exporter come with the "observability" extra. Without it the
+# server still runs and the metric code stays a no-op.
+try:
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
+        OTLPMetricExporter,
+    )
+    from opentelemetry.sdk.metrics import MeterProvider
+    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+    from opentelemetry.sdk.resources import SERVICE_NAME, Resource
+except ImportError:
+    SDK_INSTALLED = False
+else:
+    SDK_INSTALLED = True
 
 logger = logging.getLogger(f"{LOGGER_NAMESPACE}.otel.provider")
 
@@ -65,6 +75,13 @@ def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[
     Problems are logged, not raised.
     """
     if not settings.get("otel_enabled"):
+        return None
+    if not SDK_INSTALLED:
+        logger.error(
+            "CB_MCP_OTEL_ENABLED is true but the OpenTelemetry SDK is not "
+            "installed, so no metrics are exported. Install the extra: "
+            "pip install 'couchbase-mcp-server[observability]'"
+        )
         return None
     _warn_on_clashes(settings)
 

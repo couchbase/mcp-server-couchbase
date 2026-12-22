@@ -120,6 +120,17 @@ def _export_one_metric(provider) -> None:
     provider.force_flush()
 
 
+def test_a_missing_sdk_is_logged_and_nothing_starts(set_provider, caplog):
+    """Without the "observability" extra, enabling metrics logs how to fix it."""
+    with (
+        patch.object(provider, "SDK_INSTALLED", False),
+        caplog.at_level(logging.ERROR, logger=LOGGER),
+    ):
+        assert start_metrics(otel_enabled=True) is None
+    set_provider.assert_not_called()
+    assert "couchbase-mcp-server[observability]" in caplog.text
+
+
 @pytest.mark.parametrize("enabled", [None, False])
 def test_not_enabled_installs_nothing(set_provider, enabled):
     assert start_metrics(otel_enabled=enabled) is None

@@ -129,7 +129,7 @@ The most common variables are below. Every option — including logging rotation
 | `CB_MCP_LOG_FILE` | Base path for log files when the `file` sink is on | `mcp_server.log` |
 | `CB_MCP_AUDIT_LOG_ENABLED` | Turn on audit logging | `false` |
 | `CB_MCP_AUDIT_LOG_SINKS` / `CB_MCP_AUDIT_LOG_FILE_PATH` | `console` and/or `file`, and the audit file path | `console` |
-| `CB_MCP_OTEL_ENABLED` | Export OpenTelemetry metrics over OTLP. Also `CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT` / `_HEADERS`, `CB_MCP_OTEL_SERVICE_NAME`, `CB_MCP_OTEL_METRIC_EXPORT_INTERVAL` / `_TIMEOUT` (see the [README](https://github.com/couchbase/mcp-server-couchbase#metrics-opentelemetry)) | `false` |
+| `CB_MCP_OTEL_ENABLED` | Export OpenTelemetry metrics over OTLP (the image includes the `observability` extra). Also `CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT` / `_HEADERS`, `CB_MCP_OTEL_SERVICE_NAME`, `CB_MCP_OTEL_METRIC_EXPORT_INTERVAL` / `_TIMEOUT` (see the [README](https://github.com/couchbase/mcp-server-couchbase#metrics-opentelemetry)) | `false` |
 | `CB_MCP_OAUTH_JWT_JWKS_URI` / `_ISSUER` / `_AUDIENCE` | Turn on OAuth 2.1 (all three required) | |
 | `CB_MCP_EMBEDDING_MODEL_PROVIDER` | Embedding provider for the vector search tools: `capella`, `openai`, `cohere`, `voyage`, `bedrock` | |
 

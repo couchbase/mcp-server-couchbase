@@ -860,6 +860,16 @@ Records are JSON Lines using the same field vocabulary as Couchbase Server and S
 
 The server can export metrics over [OpenTelemetry](https://opentelemetry.io/) (OTLP over HTTP). It is **off by default**, and every server (operational, Operational Insights, Agent Memory) supports it.
 
+The exporter is an optional install, so a normal install stays light. Add the `observability` extra to get it:
+
+```bash
+uvx --from "couchbase-mcp-server[observability]" couchbase-mcp-server operational   # uvx
+pip install "couchbase-mcp-server[observability]"                                    # pip
+uv tool install "couchbase-mcp-server[observability]"                                # uv tool
+```
+
+In an MCP client configuration, use `"args": ["--from", "couchbase-mcp-server[observability]", "couchbase-mcp-server", "operational"]`. The Docker image already includes it. Without the extra, the server runs normally; if `CB_MCP_OTEL_ENABLED` is true it logs an error telling you to install the extra and exports nothing.
+
 ```bash
 CB_MCP_OTEL_ENABLED=true \
 CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
