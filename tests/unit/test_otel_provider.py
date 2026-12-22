@@ -1,4 +1,4 @@
-"""Tests for the OpenTelemetry metrics switch (cb_mcp.utils.otel_metrics).
+"""Tests for the OpenTelemetry metrics switch (cb_mcp.otel.provider).
 
 The global meter provider can only be set once per process, so these tests
 patch ``set_meter_provider`` and never touch the real global.
@@ -18,10 +18,10 @@ from click.testing import CliRunner
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 
 from cb_mcp.core.cli.options import otel_options
-from cb_mcp.utils import otel_metrics
-from cb_mcp.utils.otel_metrics import stop_metrics
+from cb_mcp.otel import provider
+from cb_mcp.otel.provider import stop_metrics
 
-LOGGER = "couchbase.mcp.utils.otel_metrics"
+LOGGER = "couchbase.mcp.otel.provider"
 
 #: Every standard variable the code reads, cleared before each test so that a
 #: developer's own environment cannot change the outcome.
@@ -46,7 +46,7 @@ def start_metrics(server_id="operational", **settings):
     Metrics are enabled unless a test says otherwise.
     """
     settings.setdefault("otel_enabled", True)
-    return otel_metrics.start_metrics(server_id, settings)
+    return provider.start_metrics(server_id, settings)
 
 
 @pytest.fixture(autouse=True)
@@ -302,7 +302,7 @@ def _reader_of(start):
         created.append(reader)
         return reader
 
-    with patch("cb_mcp.utils.otel_metrics.PeriodicExportingMetricReader", capture):
+    with patch("cb_mcp.otel.provider.PeriodicExportingMetricReader", capture):
         provider = start()
     return provider, created[0]
 

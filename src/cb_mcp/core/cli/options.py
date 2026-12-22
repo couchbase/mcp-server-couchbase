@@ -631,7 +631,7 @@ otel_options = compose(
 OpenTelemetry variable with that prefix, except the on/off switch, which has no
 standard equivalent. Metrics are off by default, and every other option
 defaults to unset so that, left alone, the standard ``OTEL_*`` variables apply
-unchanged. See ``cb_mcp.utils.otel_metrics``."""
+unchanged. See ``cb_mcp.otel.provider``."""
 
 
 audit_options = compose(

@@ -34,10 +34,10 @@ from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.util.re import parse_env_headers
 
+from ..utils.constants import LOGGER_NAMESPACE
 from ..version import server_version
-from .constants import LOGGER_NAMESPACE
 
-logger = logging.getLogger(f"{LOGGER_NAMESPACE}.utils.otel_metrics")
+logger = logging.getLogger(f"{LOGGER_NAMESPACE}.otel.provider")
 
 DEFAULT_SERVICE_NAME = "couchbase-mcp-server"
 

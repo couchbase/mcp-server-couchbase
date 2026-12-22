@@ -401,7 +401,7 @@ class OtelParams:
     """The ``CB_MCP_OTEL_*`` flags, resolved. Metrics are off unless ``enabled``;
     every other field is ``None`` when the operator did not set it, so the
     standard ``OTEL_*`` variables apply; see
-    ``cb_mcp.utils.otel_metrics`` for the precedence rules.
+    ``cb_mcp.otel.provider`` for the precedence rules.
     """
 
     enabled: bool

@@ -34,6 +34,7 @@ from ..audit import (
     warn_on_unauthenticated_http,
 )
 from ..audit.record import OUTCOME_ERROR, OUTCOME_SUCCESS
+from ..otel import start_metrics, stop_metrics
 from ..utils.cluster_auth_retry import wrap_with_cluster_auth_retry
 from ..utils.constants import (
     HEALTH_CHECK_PATH,
@@ -44,7 +45,6 @@ from ..utils.constants import (
 )
 from ..utils.context import AppContext
 from ..utils.environment import log_environment_info
-from ..utils.otel_metrics import start_metrics, stop_metrics
 from ..utils.telemetry import send_install_ping, wrap_with_telemetry
 from ..version import server_version
 from .contracts import ProviderLifecycle
