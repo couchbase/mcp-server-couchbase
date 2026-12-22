@@ -136,15 +136,15 @@ CATEGORY_SLOTS: dict[str, dict[str, int]] = {
         "index": 4,
         "config": 7,
     },
-    # Agent Memory. Same axis, its own block. Only the two slots it needs
-    # today: `config` for the shared status tool, and `cluster`, the
-    # fail-closed category every package must allocate (see
-    # FAILSAFE_SLOT_REQUIRED below). Its memory tools will need a category of
-    # their own; that is a decision about the shared axis, made when the first
-    # tool lands rather than reserved ahead of it.
+    # Agent Memory. Same axis, its own block: `config` for the shared status
+    # tool, `cluster` because every package must allocate the fail-closed
+    # category (see FAILSAFE_SLOT_REQUIRED below), and `memory` for
+    # search_memory/add_memory. `memory` takes slot 8, the first free one on
+    # the shared axis, so slot 8 means "memory" in every block from now on.
     "agent_memory": {
         "cluster": 0,
         "config": 7,
+        "memory": 8,
     },
 }
 
@@ -445,6 +445,7 @@ _CATEGORY_LABELS: dict[str, str] = {
     # surface, which is MCP-level rather than cluster-level.
     "config": "config",
     "search": "search",
+    "memory": "memory",
 }
 
 

@@ -32,3 +32,25 @@ DEFAULT_AGENT_MEMORY_PORT = 8002
 #: other server's default_log_file — RotatingFileHandler is not
 #: multi-process safe.
 DEFAULT_AGENT_MEMORY_LOG_FILE = "mcp_server_agent_memory.log"
+
+# --- Memory behaviour (PRD: "MCP server for Agent Memory") -------------------
+
+#: Every memory this server writes goes under this one session, per user.
+#: Ready-made clients cannot create and thread a session id reliably, so the
+#: PRD fixes it (AM-F4). A string because Agent Memory session ids are strings.
+DEFAULT_SESSION_ID = "0"
+
+#: The token claim whose value becomes the Agent Memory ``user_id`` (AM-F3).
+DEFAULT_USER_CLAIM = "sub"
+
+#: How many memory blocks ``search_memory`` returns unless the caller asks for
+#: fewer, and the most it will ever return. Bounded so one call cannot fill an
+#: agent's context window (AM-P4).
+DEFAULT_SEARCH_LIMIT = 10
+MAX_SEARCH_LIMIT = 50
+
+#: The most facts one ``add_memory`` call may write, and the longest one fact
+#: may be. Agents call this tool far more often than people would (PRD Q5), so
+#: one call should not be able to push an unbounded payload.
+MAX_FACTS_PER_CALL = 20
+MAX_FACT_LENGTH = 4000

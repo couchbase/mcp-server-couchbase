@@ -309,6 +309,15 @@
       "filterable": true
     },
     {
+      "id": 69688,
+      "name": "memory read",
+      "description": "A memory read operation was requested through a tool",
+      "category": "tool_call",
+      "service_package": "agent_memory",
+      "default_enabled": true,
+      "filterable": true
+    },
+    {
       "id": 69712,
       "name": "cluster write",
       "description": "A cluster write operation was requested through a tool",
@@ -321,6 +330,15 @@
       "id": 69719,
       "name": "config write",
       "description": "A config write operation was requested through a tool",
+      "category": "tool_call",
+      "service_package": "agent_memory",
+      "default_enabled": true,
+      "filterable": false
+    },
+    {
+      "id": 69720,
+      "name": "memory write",
+      "description": "A memory write operation was requested through a tool",
       "category": "tool_call",
       "service_package": "agent_memory",
       "default_enabled": true,

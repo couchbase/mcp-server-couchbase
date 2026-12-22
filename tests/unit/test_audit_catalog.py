@@ -270,10 +270,23 @@ def test_operational_insights_slots_match_the_shared_axis():
 def test_agent_memory_slots_match_the_shared_axis():
     """Only the slots it needs, each at the number the shared axis gives it."""
     am = catalog.CATEGORY_SLOTS["agent_memory"]
-    assert am == {"cluster": 0, "config": 7}
+    assert am == {"cluster": 0, "config": 7, "memory": 8}
     shared = catalog.CATEGORY_SLOTS["operational"]
     for category, slot in am.items():
-        assert shared[category] == slot, category
+        if category in shared:
+            assert shared[category] == slot, category
+    # `memory` is new to the axis: no other package may use slot 8 for
+    # anything else, or one id offset would mean two categories.
+    for package, slots in catalog.CATEGORY_SLOTS.items():
+        for category, slot in slots.items():
+            if slot == 8:
+                assert category == "memory", (package, category)
+
+
+def test_agent_memory_tool_ids():
+    """search_memory/add_memory are the memory read/write pair in this block."""
+    assert catalog.tool_call_event_id("memory", "read", "agent_memory") == 69688
+    assert catalog.tool_call_event_id("memory", "write", "agent_memory") == 69720
 
 
 def test_agent_memory_ids_sit_in_its_own_block():

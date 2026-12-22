@@ -4,9 +4,10 @@ Its identity is declared here as data so the shared core can build it
 without special-casing it, and so cross-server invariants can be checked by
 reading the spec rather than starting a server.
 
-A skeleton for now: no Agent Memory tools, no backend connection and no
-backend credentials. It serves only the shared ``get_server_configuration_status``
-tool every server exposes.
+Serves ``search_memory`` and ``add_memory`` over one Agent Memory backend,
+plus the shared ``get_server_configuration_status``. Every memory is keyed to
+the user taken from the caller's OAuth token and written under the fixed
+session ``"0"`` (see ``tools/agent_memory/memory.py``).
 """
 
 from ...core.spec import ScopeSpec, ServerSpec
@@ -35,8 +36,19 @@ SPEC = ServerSpec(
     # Reuses the canonical scope labels, like the other servers.
     scopes=ScopeSpec(read=SCOPE_READ, write=SCOPE_WRITE),
     annotations=TOOL_ANNOTATIONS,
-    # No backend SDK yet, so nothing to route into our logging.
+    # The Agent Memory SDK logs through its own ``agentmemory`` logger and has
+    # no forwarding hook to call, so there is nothing to route here.
     sdk_log_hook=NO_SDK_LOG_HOOK,
+    reported_dependencies=("couchbase-agent-memory",),
+    # The URL, claim name and JIT switch are configuration, safe to log. The
+    # token is the backend credential (AM-S4): its presence may be logged,
+    # never its value.
+    safe_settings_keys=(
+        "agent_memory_url",
+        "agent_memory_user_claim",
+        "agent_memory_jit_user_creation",
+    ),
+    secret_settings_keys=("agent_memory_token",),
     # Audited under its own Tier-2 block (0x11000). The block is allocated
     # before the tools exist so its id range is fixed from the first release;
     # only the shared status tool is classified in it so far.

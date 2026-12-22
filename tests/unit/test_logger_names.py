@@ -99,6 +99,9 @@ EXPECTED_LOGGER_NAMES = {
     "cb_mcp.tools.operational_insights.query": "couchbase.mcp.operational-insights.tools.query",
     "cb_mcp.utils.operational_insights.connection": "couchbase.mcp.operational-insights.utils.connection",
     "providers.operational_insights": "couchbase.mcp.operational-insights.providers.operational_insights",
+    # agent-memory server
+    "cb_mcp.tools.agent_memory.memory": "couchbase.mcp.agent-memory.tools.memory",
+    "cb_mcp.utils.agent_memory.sessions": "couchbase.mcp.agent-memory.utils.sessions",
 }
 
 # The root the handlers attach to. Everything above must be a descendant.

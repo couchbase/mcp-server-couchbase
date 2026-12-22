@@ -62,6 +62,7 @@ from ..core.cli.options import (
 from ..core.origin_guard import parse_allowed_hosts, parse_allowed_origins
 from ..core.serving import ServingConfig
 from ..core.spec import Deployment, ServerSpec
+from ..servers.agent_memory.cli import agent_memory_credential_options
 from ..servers.operational_insights.cli import (
     operational_insights_credential_options,
     resolve_operational_insights_settings,
@@ -170,11 +171,18 @@ INSIGHTS_CREDENTIALS = CredentialProfile(
     log_warnings=warn_about_operational_insights_settings,
 )
 
-#: The Agent Memory server takes no backend credentials yet: an empty option
-#: stack and no settings keys. Replace this once it connects to a backend.
+#: The Agent Memory server's backend endpoint and credential, plus how it
+#: turns the caller's OAuth token into an Agent Memory user. The spec
+#: classifies every key here (``agent_memory_token`` as a secret), so adding a
+#: key means classifying it there too (test_settings_classification).
 AGENT_MEMORY_CREDENTIALS = CredentialProfile(
-    options=compose(),
-    settings_keys=(),
+    options=agent_memory_credential_options,
+    settings_keys=(
+        "agent_memory_url",
+        "agent_memory_token",
+        "agent_memory_user_claim",
+        "agent_memory_jit_user_creation",
+    ),
 )
 
 
