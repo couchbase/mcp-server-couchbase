@@ -1,5 +1,6 @@
 import logging
 import threading
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,6 +13,7 @@ from cb_mcp.cluster_auth import (
     TokenExchangeSource,
 )
 from cb_mcp.core.contracts import ClusterProvider
+from cb_mcp.otel.metrics.connection_setup import register_connection_setup
 from cb_mcp.servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
 from cb_mcp.utils.constants import (
     CLUSTER_JWT_MODE_CLIENT_CREDENTIALS,
@@ -40,6 +42,7 @@ class OperationalClusterProvider:
         self._settings = settings
         self._cluster: Cluster | None = None
         self._lock = threading.Lock()
+        self._setup_duration = register_connection_setup()
 
     def get_cluster(
         self, ctx: Context
@@ -47,9 +50,12 @@ class OperationalClusterProvider:
         """Return the shared cluster, connecting on the first call."""
         if self._cluster is not None:
             return self._cluster
+        # Not the fast path above: only the call that opens the connection is timed.
+        get_cluster_started = time.perf_counter()
         with self._lock:
             if self._cluster is None:
                 self._cluster = self._connect()
+                self._setup_duration.record(time.perf_counter() - get_cluster_started)
         return self._cluster
 
     def _connect(self) -> Cluster:

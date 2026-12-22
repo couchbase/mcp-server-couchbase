@@ -28,8 +28,9 @@ MetricKind = Literal["histogram", "counter", "up_down_counter", "observable_gaug
 
 #: Where a metric is wired in. ``middleware`` metrics are recorded per tool call
 #: and are built in ``build_app``; ``provider`` metrics are read by the exporter
-#: and are registered when the provider starts.
-MetricLocation = Literal["middleware", "provider"]
+#: and are registered when the provider starts; ``inline`` metrics are recorded by
+#: the code that does the work, so they have no ``register`` here.
+MetricLocation = Literal["middleware", "provider", "inline"]
 
 
 @dataclass(frozen=True)
@@ -47,8 +48,11 @@ class MetricSpec:
     location: MetricLocation
     #: Wires the metric in, given its own spec, the meter and the server's spec
     #: (``None`` where there is none). Returns the middleware for a ``middleware``
-    #: metric and ``None`` for a ``provider`` one.
-    register: Callable[["MetricSpec", Meter, "ServerSpec | None"], Middleware | None]
+    #: metric and ``None`` for a ``provider`` one. ``None`` for an ``inline`` one,
+    #: which has nothing to wire.
+    register: (
+        Callable[["MetricSpec", Meter, "ServerSpec | None"], Middleware | None] | None
+    )
 
 
 TOOL_DURATION = MetricSpec(
@@ -154,6 +158,28 @@ CALLER_ACTIVE = MetricSpec(
     register=register_caller_active,
 )
 
+CONNECTION_SETUP_DURATION = MetricSpec(
+    name="mcp.connection.setup.duration",
+    kind="histogram",
+    unit="s",
+    description=(
+        "Time taken to open a Couchbase connection, in seconds: the server's "
+        "shared connection on the first tool call, or one per user when each "
+        "caller's token is exchanged for a cluster token. It is the whole "
+        "get_cluster call, so with JWT authentication it includes the token "
+        "request or exchange."
+    ),
+    captures=(
+        "The get_cluster call that opens a connection, from entry to returning "
+        "the new cluster: lock wait, idle sweep, token request or exchange and "
+        "connect. Calls that find an open connection (including token renewals) "
+        "and setups that fail are not recorded."
+    ),
+    labels=(),
+    location="inline",
+    register=None,
+)
+
 #: Every exported metric. Each metric step adds its spec here.
 METRICS: tuple[MetricSpec, ...] = (
     TOOL_DURATION,
@@ -162,4 +188,5 @@ METRICS: tuple[MetricSpec, ...] = (
     PROCESS_MEMORY_USAGE,
     THREADPOOL_ACTIVE,
     CALLER_ACTIVE,
+    CONNECTION_SETUP_DURATION,
 )

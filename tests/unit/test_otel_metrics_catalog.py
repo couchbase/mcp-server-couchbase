@@ -20,8 +20,9 @@ def test_every_spec_is_complete():
 
 def test_every_spec_says_where_it_is_wired_and_can_register():
     for spec in METRICS:
-        assert spec.location in {"middleware", "provider"}, spec.name
-        assert callable(spec.register), spec.name
+        assert spec.location in {"middleware", "provider", "inline"}, spec.name
+        # An inline metric is recorded by the code that does the work: nothing to wire.
+        assert callable(spec.register) == (spec.location != "inline"), spec.name
 
 
 def test_every_metric_has_a_readme_row():

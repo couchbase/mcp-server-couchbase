@@ -1,11 +1,13 @@
 import logging
 import threading
+import time
 from collections.abc import Mapping
 from typing import Any
 
 from couchbase_operational_insights.cluster import Cluster
 from fastmcp import Context
 
+from cb_mcp.otel.metrics.connection_setup import register_connection_setup
 from cb_mcp.servers.operational_insights.constants import (
     DEFAULT_ASYNC_QUERY_RESULT_TIMEOUT,
     OPERATIONAL_INSIGHTS_LOGGER_NAMESPACE,
@@ -42,6 +44,7 @@ class OperationalInsightsClusterProvider:
         self._settings = settings
         self._cluster: Cluster | None = None
         self._lock = threading.Lock()
+        self._setup_duration = register_connection_setup()
         # One registry per provider instance — same lifetime as the cluster
         # connection. See handle_registry.py for why it lives here rather
         # than on the shared AppContext.
@@ -53,9 +56,12 @@ class OperationalInsightsClusterProvider:
         """Return the shared cluster, connecting on the first call."""
         if self._cluster is not None:
             return self._cluster
+        # Not the fast path above: only the call that opens the connection is timed.
+        get_cluster_started = time.perf_counter()
         with self._lock:
             if self._cluster is None:
                 self._cluster = self._connect()
+                self._setup_duration.record(time.perf_counter() - get_cluster_started)
         return self._cluster
 
     def _connect(self) -> Cluster:
