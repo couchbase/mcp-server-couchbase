@@ -10,6 +10,8 @@ and one implementation there.
 from dataclasses import dataclass
 from typing import Literal
 
+from opentelemetry.metrics import Meter
+
 MetricKind = Literal["histogram", "counter", "up_down_counter", "observable_gauge"]
 
 
@@ -25,7 +27,8 @@ class MetricSpec:
     captures: str
     #: Attribute names on every data point.
     labels: tuple[str, ...]
-    #: Dotted path of the class or function that records it.
+    #: Dotted path of the class or function that records it. For an observable
+    #: gauge this is a ``register(meter)`` function.
     recorded_by: str
 
 
@@ -56,5 +59,37 @@ TOOL_ACTIVE = MetricSpec(
     recorded_by="cb_mcp.otel.tool_active.ToolActiveMiddleware",
 )
 
+PROCESS_CPU_UTILIZATION = MetricSpec(
+    name="process.cpu.utilization",
+    kind="observable_gauge",
+    unit="%",
+    description=(
+        "CPU used by this process, as a percentage of one core. "
+        "100 means one core is saturated; above 100 means it is using more "
+        "than one core."
+    ),
+    captures=(
+        "Average CPU time of this process (all threads) over the time since the "
+        "previous reading, which is one export interval. Not whole-machine CPU."
+    ),
+    labels=(),
+    recorded_by="cb_mcp.otel.process_cpu.register_process_cpu",
+)
+
 #: Every exported metric. Each metric step adds its spec here.
-METRICS: tuple[MetricSpec, ...] = (TOOL_DURATION, TOOL_ACTIVE)
+METRICS: tuple[MetricSpec, ...] = (
+    TOOL_DURATION,
+    TOOL_ACTIVE,
+    PROCESS_CPU_UTILIZATION,
+)
+
+
+def register_observable_metrics(meter: Meter) -> None:
+    """Register the metrics the exporter reads, rather than ones recorded per call.
+
+    These are values we can only look up (process CPU), not events we can catch.
+    Imported here because the metric's module imports this one for its spec.
+    """
+    from .process_cpu import register_process_cpu  # noqa: PLC0415
+
+    register_process_cpu(meter)

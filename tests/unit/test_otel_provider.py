@@ -15,7 +15,9 @@ from unittest.mock import MagicMock, patch
 import click
 import pytest
 from click.testing import CliRunner
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics.export import (
+    PeriodicExportingMetricReader,
+)
 
 from cb_mcp.core.cli.options import otel_options
 from cb_mcp.otel import provider
@@ -59,6 +61,14 @@ def otlp_requested():
     with patch.dict(os.environ):
         for name in _STANDARD_VARIABLES:
             os.environ.pop(name, None)
+        yield
+
+
+@pytest.fixture(autouse=True)
+def no_registered_metrics():
+    """These tests are about configuration. A real provider with a metric to
+    export would try to send it to an unreachable collector when it shuts down."""
+    with patch.object(provider, "register_observable_metrics"):
         yield
 
 

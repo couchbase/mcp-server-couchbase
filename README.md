@@ -895,6 +895,7 @@ Every metric carries these resource attributes: `service.name`, `service.version
 | --- | --- | --- | --- |
 | `mcp.tool.duration` | Histogram | `s` | Time taken by a tool call, from the server receiving it to the result or error, including any wait for a worker thread. Labels: `tool_name`, `status` (`error` when the call raised or returned `{"status": "error"}` or `{"success": false}`, else `success`), `category` (the tool's category, such as `document-kv`). The histogram's count gives the number of calls, split by `status` |
 | `mcp.tool.active` | UpDownCounter | `{call}` | Tool calls running right now in this process, including calls waiting for a worker thread. No labels, so it says how busy the process is, not which tools are running |
+| `process.cpu.utilization` | Gauge | `%` | CPU used by this process (all its threads), as a percentage of one core, averaged since the previous export. 100 means one core is saturated; above 100 means it is using more than one core. Not whole-machine CPU |
 
 ## Client Setup
 
