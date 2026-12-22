@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 from fastmcp.server.middleware import Middleware
 from opentelemetry.metrics import Meter
 
+from .metrics.caller_active import register_caller_active
 from .metrics.process_cpu import register_process_cpu
 from .metrics.process_memory import register_process_memory
 from .metrics.threadpool import register_threadpool
@@ -132,6 +133,27 @@ THREADPOOL_ACTIVE = MetricSpec(
     register=register_threadpool,
 )
 
+CALLER_ACTIVE = MetricSpec(
+    name="mcp.caller.active",
+    kind="observable_gauge",
+    unit="{caller}",
+    description=(
+        "Distinct OAuth callers active in the last export interval on this "
+        "process. A caller is active if it made at least one tool call between "
+        "the previous export and this one. Only reported when OAuth is on. "
+        "Per process: do not add the processes of a multi-worker server together."
+    ),
+    captures=(
+        "Callers (token subject, else client id) with a tool call since the "
+        "previous export; each export starts the next interval empty. Callers "
+        "that only listed tools, and calls without OAuth, are not counted. "
+        "Nothing is reported until the first OAuth caller."
+    ),
+    labels=(),
+    location="middleware",
+    register=register_caller_active,
+)
+
 #: Every exported metric. Each metric step adds its spec here.
 METRICS: tuple[MetricSpec, ...] = (
     TOOL_DURATION,
@@ -139,4 +161,5 @@ METRICS: tuple[MetricSpec, ...] = (
     PROCESS_CPU_UTILIZATION,
     PROCESS_MEMORY_USAGE,
     THREADPOOL_ACTIVE,
+    CALLER_ACTIVE,
 )
