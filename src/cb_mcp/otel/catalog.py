@@ -36,7 +36,7 @@ TOOL_DURATION = MetricSpec(
     name="mcp.tool.duration",
     kind="histogram",
     unit="s",
-    description="Time taken by a tool call.",
+    description="Time taken by a tool call, in seconds.",
     captures=(
         "Wall time of one tool call, from the middleware receiving it to the "
         "result or error. Includes any wait for a worker thread. The status is "

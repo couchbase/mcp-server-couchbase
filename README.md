@@ -893,11 +893,13 @@ Every metric carries these resource attributes: `service.name`, `service.version
 
 | Metric | Type | Unit | Description |
 | --- | --- | --- | --- |
-| `mcp.tool.duration` | Histogram | `s` | Time taken by a tool call, from the server receiving it to the result or error, including any wait for a worker thread. Labels: `tool_name`, `status` (`error` when the call raised or returned `{"status": "error"}` or `{"success": false}`, else `success`), `category` (the tool's category, such as `document-kv`). The histogram's count gives the number of calls, split by `status` |
-| `mcp.tool.active` | UpDownCounter | `{call}` | Tool calls running right now in this process, including calls waiting for a worker thread. No labels, so it says how busy the process is, not which tools are running |
-| `process.cpu.utilization` | Gauge | `%` | CPU used by this process (all its threads), as a percentage of one core, averaged since the previous export. 100 means one core is saturated; above 100 means it is using more than one core. Not whole-machine CPU |
-| `process.memory.usage` | Gauge | `MiBy` | Physical memory held by this process (resident set size), in megabytes (1 MB = 2^20 bytes). A steady climb over time points to a leak. Not whole-machine memory |
-| `mcp.threadpool.active` | Gauge | `{thread}` | Worker threads busy running tool calls right now in this process. Compare it with the thread pool limit (`--thread-pool-size`, default 40) to see whether the process is near it. Calls waiting for a free thread are not counted, and neither are async tools |
+| `mcp.tool.duration` | Histogram | seconds (`s`) | Time taken by a tool call, from the server receiving it to the result or error, including any wait for a worker thread. Labels: `tool_name`, `status` (`error` when the call raised or returned `{"status": "error"}` or `{"success": false}`, else `success`), `category` (the tool's category, such as `document-kv`). The histogram's count gives the number of calls, split by `status` |
+| `mcp.tool.active` | UpDownCounter | calls (`{call}`) | Tool calls running right now in this process, including calls waiting for a worker thread. No labels, so it says how busy the process is, not which tools are running |
+| `process.cpu.utilization` | Gauge | percent of one core (`%`) | CPU used by this process (all its threads), as a percentage of one core, averaged since the previous export. 100 means one core is saturated; above 100 means it is using more than one core. Not whole-machine CPU |
+| `process.memory.usage` | Gauge | megabytes (`MiBy`) | Physical memory held by this process (resident set size), in megabytes (1 MB = 2^20 bytes). A steady climb over time points to a leak. Not whole-machine memory |
+| `mcp.threadpool.active` | Gauge | threads (`{thread}`) | Worker threads busy running tool calls right now in this process. Compare it with the thread pool limit (`--thread-pool-size`, default 40) to see whether the process is near it. Calls waiting for a free thread are not counted, and neither are async tools |
+
+The code in backticks in the Unit column is the unit string sent with the metric, in [UCUM](https://ucum.org/) notation (`MiBy` is mebibytes, 2^20 bytes). Your backend may show it as the word instead, for example `s` as seconds.
 
 ## Client Setup
 
