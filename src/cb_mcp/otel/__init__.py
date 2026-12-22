@@ -5,7 +5,7 @@ true. Until a provider is installed, ``opentelemetry.metrics.get_meter`` hands
 back a no-op meter, so code that records a metric needs no "is it enabled"
 check.
 
-Every metric is described once, in :mod:`~cb_mcp.otel.catalog`: its name, kind,
+Every metric is described once, in :mod:`~cb_mcp.otel.metrics_catalog`: its name, kind,
 unit, labels, what it captures and which code records it. The implementation of
 each metric lives in the module named there.
 
@@ -13,7 +13,7 @@ Not to be confused with :mod:`cb_mcp.utils.telemetry`, which sends Reo.dev
 usage pings.
 """
 
-from .catalog import METRICS, MetricSpec
+from .metrics_catalog import METRICS, MetricSpec
 from .provider import start_metrics, stop_metrics
 
 __all__ = ["METRICS", "MetricSpec", "start_metrics", "stop_metrics"]

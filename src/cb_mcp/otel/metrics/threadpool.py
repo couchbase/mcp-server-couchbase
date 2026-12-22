@@ -6,14 +6,19 @@ once (see :func:`cb_mcp.core.serving.apply_thread_pool_limit`).
 """
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from anyio.to_thread import current_default_thread_limiter
 from opentelemetry.metrics import CallbackOptions, Meter, Observation
 
-from .catalog import THREADPOOL_ACTIVE
+if TYPE_CHECKING:
+    from ...core.spec import ServerSpec
+    from ..metrics_catalog import MetricSpec
 
 
-def register_threadpool(meter: Meter) -> None:
+def register_threadpool(
+    spec: "MetricSpec", meter: Meter, server: "ServerSpec | None"
+) -> None:
     """Report how many of this process's worker threads are in use.
 
     The limiter belongs to the running event loop, and the callback runs on the
@@ -25,8 +30,5 @@ def register_threadpool(meter: Meter) -> None:
         yield Observation(limiter.borrowed_tokens)
 
     meter.create_observable_gauge(
-        THREADPOOL_ACTIVE.name,
-        callbacks=[observe],
-        unit=THREADPOOL_ACTIVE.unit,
-        description=THREADPOOL_ACTIVE.description,
+        spec.name, callbacks=[observe], unit=spec.unit, description=spec.description
     )

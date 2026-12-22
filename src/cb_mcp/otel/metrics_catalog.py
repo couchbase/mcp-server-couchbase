@@ -1,18 +1,34 @@
 """The metrics this server exports, described in one place.
 
 A :class:`MetricSpec` holds the facts about a metric: what it is called, what it
-captures and which code records it. It holds no recording logic. The module
-named in ``recorded_by`` imports its spec for the name, unit and description,
-so those strings exist once, and adding a metric means adding one spec here
-and one implementation there.
+captures and where it is wired in, plus the ``register`` function that does the
+wiring. The recording logic lives in the metric's own module, which receives its
+spec when it is registered, so the name, unit and description exist once, here.
+Adding a metric means adding one spec here and one module.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
+from fastmcp.server.middleware import Middleware
 from opentelemetry.metrics import Meter
 
+from .metrics.process_cpu import register_process_cpu
+from .metrics.process_memory import register_process_memory
+from .metrics.threadpool import register_threadpool
+from .metrics.tool_active import register_tool_active
+from .metrics.tool_duration import register_tool_duration
+
+if TYPE_CHECKING:
+    from ..core.spec import ServerSpec
+
 MetricKind = Literal["histogram", "counter", "up_down_counter", "observable_gauge"]
+
+#: Where a metric is wired in. ``middleware`` metrics are recorded per tool call
+#: and are built in ``build_app``; ``provider`` metrics are read by the exporter
+#: and are registered when the provider starts.
+MetricLocation = Literal["middleware", "provider"]
 
 
 @dataclass(frozen=True)
@@ -27,9 +43,11 @@ class MetricSpec:
     captures: str
     #: Attribute names on every data point.
     labels: tuple[str, ...]
-    #: Dotted path of the class or function that records it. For an observable
-    #: gauge this is a ``register(meter)`` function.
-    recorded_by: str
+    location: MetricLocation
+    #: Wires the metric in, given its own spec, the meter and the server's spec
+    #: (``None`` where there is none). Returns the middleware for a ``middleware``
+    #: metric and ``None`` for a ``provider`` one.
+    register: Callable[["MetricSpec", Meter, "ServerSpec | None"], Middleware | None]
 
 
 TOOL_DURATION = MetricSpec(
@@ -43,7 +61,8 @@ TOOL_DURATION = MetricSpec(
         "error when the call raised or returned an error result."
     ),
     labels=("tool_name", "status", "category"),
-    recorded_by="cb_mcp.otel.tool_duration.ToolDurationMiddleware",
+    location="middleware",
+    register=register_tool_duration,
 )
 
 TOOL_ACTIVE = MetricSpec(
@@ -56,7 +75,8 @@ TOOL_ACTIVE = MetricSpec(
         "current concurrency, including calls waiting for a worker thread."
     ),
     labels=(),
-    recorded_by="cb_mcp.otel.tool_active.ToolActiveMiddleware",
+    location="middleware",
+    register=register_tool_active,
 )
 
 PROCESS_CPU_UTILIZATION = MetricSpec(
@@ -73,7 +93,8 @@ PROCESS_CPU_UTILIZATION = MetricSpec(
         "previous reading, which is one export interval. Not whole-machine CPU."
     ),
     labels=(),
-    recorded_by="cb_mcp.otel.process_cpu.register_process_cpu",
+    location="provider",
+    register=register_process_cpu,
 )
 
 PROCESS_MEMORY_USAGE = MetricSpec(
@@ -89,7 +110,8 @@ PROCESS_MEMORY_USAGE = MetricSpec(
         "currently in RAM, not swapped out. Not whole-machine memory."
     ),
     labels=(),
-    recorded_by="cb_mcp.otel.process_memory.register_process_memory",
+    location="provider",
+    register=register_process_memory,
 )
 
 THREADPOOL_ACTIVE = MetricSpec(
@@ -106,7 +128,8 @@ THREADPOOL_ACTIVE = MetricSpec(
         "not counted, and neither are async tools."
     ),
     labels=(),
-    recorded_by="cb_mcp.otel.threadpool.register_threadpool",
+    location="provider",
+    register=register_threadpool,
 )
 
 #: Every exported metric. Each metric step adds its spec here.
@@ -117,20 +140,3 @@ METRICS: tuple[MetricSpec, ...] = (
     PROCESS_MEMORY_USAGE,
     THREADPOOL_ACTIVE,
 )
-
-
-def register_observable_metrics(meter: Meter) -> None:
-    """Register the metrics the exporter reads, rather than ones recorded per call.
-
-    These are values we can only look up (process CPU and memory, thread pool use), not events we can catch.
-    Imported here because the metric's module imports this one for its spec.
-    Must be called inside the running event loop, as the thread limiter is
-    scoped to it.
-    """
-    from .process_cpu import register_process_cpu  # noqa: PLC0415
-    from .process_memory import register_process_memory  # noqa: PLC0415
-    from .threadpool import register_threadpool  # noqa: PLC0415
-
-    register_process_cpu(meter)
-    register_process_memory(meter)
-    register_threadpool(meter)

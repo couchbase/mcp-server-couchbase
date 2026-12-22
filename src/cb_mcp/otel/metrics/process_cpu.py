@@ -5,14 +5,19 @@ tool call.
 """
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 import psutil
 from opentelemetry.metrics import CallbackOptions, Meter, Observation
 
-from .catalog import PROCESS_CPU_UTILIZATION
+if TYPE_CHECKING:
+    from ...core.spec import ServerSpec
+    from ..metrics_catalog import MetricSpec
 
 
-def register_process_cpu(meter: Meter) -> None:
+def register_process_cpu(
+    spec: "MetricSpec", meter: Meter, server: "ServerSpec | None"
+) -> None:
     """Report this process's CPU, averaged since the previous export."""
     process = psutil.Process()
     # psutil measures from the previous call, and the first call returns 0.0, so
@@ -23,8 +28,5 @@ def register_process_cpu(meter: Meter) -> None:
         yield Observation(process.cpu_percent(None))
 
     meter.create_observable_gauge(
-        PROCESS_CPU_UTILIZATION.name,
-        callbacks=[observe],
-        unit=PROCESS_CPU_UTILIZATION.unit,
-        description=PROCESS_CPU_UTILIZATION.description,
+        spec.name, callbacks=[observe], unit=spec.unit, description=spec.description
     )

@@ -1,24 +1,22 @@
-"""Tests for mcp.tool.active (cb_mcp.otel.tool_active)."""
+"""Tests for mcp.tool.active (cb_mcp.otel.metrics.tool_active)."""
 
 import asyncio
-from unittest.mock import patch
 
 import pytest
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
+from opentelemetry.metrics import NoOpMeter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
-from cb_mcp.otel.catalog import TOOL_ACTIVE
-from cb_mcp.otel.tool_active import ToolActiveMiddleware
+from cb_mcp.otel.metrics.tool_active import register_tool_active
+from cb_mcp.otel.metrics_catalog import TOOL_ACTIVE
 
 
-def _server(enabled=True):
+def _server(meter=None):
     reader = InMemoryMetricReader()
-    provider = MeterProvider(metric_readers=[reader])
-    with patch("cb_mcp.otel.tool_active.metrics.get_meter", provider.get_meter):
-        middleware = ToolActiveMiddleware({"otel_enabled": enabled})
-    mcp = FastMCP("t", middleware=[middleware])
+    meter = meter or MeterProvider(metric_readers=[reader]).get_meter("t")
+    mcp = FastMCP("t", middleware=[register_tool_active(TOOL_ACTIVE, meter, None)])
     release = asyncio.Event()
 
     @mcp.tool
@@ -78,10 +76,11 @@ async def test_an_error_gives_the_slot_back():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [False, None])
-async def test_records_nothing_when_metrics_are_off(enabled):
-    mcp, reader, release = _server(enabled)
+async def test_works_with_no_provider_installed():
+    """Metrics off: the global meter is a no-op and the call is unaffected."""
+    mcp, reader, release = _server(NoOpMeter("t"))
     release.set()
     async with Client(mcp) as client:
-        await client.call_tool("hold", {})
+        result = await client.call_tool("hold", {})
+    assert result.data == "ok"
     assert _value(reader) is None

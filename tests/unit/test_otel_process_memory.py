@@ -1,4 +1,4 @@
-"""Tests for process.memory.usage (cb_mcp.otel.process_memory)."""
+"""Tests for process.memory.usage (cb_mcp.otel.metrics.process_memory)."""
 
 import threading
 from unittest.mock import patch
@@ -9,8 +9,8 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from cb_mcp.otel import provider
-from cb_mcp.otel.catalog import PROCESS_MEMORY_USAGE
-from cb_mcp.otel.process_memory import BYTES_PER_MB, register_process_memory
+from cb_mcp.otel.metrics.process_memory import BYTES_PER_MB, register_process_memory
+from cb_mcp.otel.metrics_catalog import PROCESS_MEMORY_USAGE
 
 
 def _readings(reader):
@@ -27,7 +27,11 @@ def _readings(reader):
 
 def _registered():
     reader = InMemoryMetricReader()
-    register_process_memory(MeterProvider(metric_readers=[reader]).get_meter("t"))
+    register_process_memory(
+        PROCESS_MEMORY_USAGE,
+        MeterProvider(metric_readers=[reader]).get_meter("t"),
+        None,
+    )
     return reader
 
 

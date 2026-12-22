@@ -1,4 +1,4 @@
-"""Tests for mcp.threadpool.active (cb_mcp.otel.threadpool)."""
+"""Tests for mcp.threadpool.active (cb_mcp.otel.metrics.threadpool)."""
 
 import threading
 from functools import partial
@@ -11,8 +11,8 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from cb_mcp.otel import provider
-from cb_mcp.otel.catalog import THREADPOOL_ACTIVE
-from cb_mcp.otel.threadpool import register_threadpool
+from cb_mcp.otel.metrics.threadpool import register_threadpool
+from cb_mcp.otel.metrics_catalog import THREADPOOL_ACTIVE
 
 
 def _readings(reader):
@@ -29,7 +29,9 @@ def _readings(reader):
 
 def _registered():
     reader = InMemoryMetricReader()
-    register_threadpool(MeterProvider(metric_readers=[reader]).get_meter("t"))
+    register_threadpool(
+        THREADPOOL_ACTIVE, MeterProvider(metric_readers=[reader]).get_meter("t"), None
+    )
     return reader
 
 

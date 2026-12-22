@@ -1,4 +1,4 @@
-"""Tests for process.cpu.utilization (cb_mcp.otel.process_cpu)."""
+"""Tests for process.cpu.utilization (cb_mcp.otel.metrics.process_cpu)."""
 
 import threading
 import time
@@ -9,8 +9,8 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from cb_mcp.otel import provider
-from cb_mcp.otel.catalog import PROCESS_CPU_UTILIZATION
-from cb_mcp.otel.process_cpu import register_process_cpu
+from cb_mcp.otel.metrics.process_cpu import register_process_cpu
+from cb_mcp.otel.metrics_catalog import PROCESS_CPU_UTILIZATION
 
 
 def _readings(reader):
@@ -27,7 +27,11 @@ def _readings(reader):
 
 def test_reports_cpu_since_the_previous_reading():
     reader = InMemoryMetricReader()
-    register_process_cpu(MeterProvider(metric_readers=[reader]).get_meter("t"))
+    register_process_cpu(
+        PROCESS_CPU_UTILIZATION,
+        MeterProvider(metric_readers=[reader]).get_meter("t"),
+        None,
+    )
     end = time.perf_counter() + 0.3
     while time.perf_counter() < end:  # burn CPU on this thread
         pass
@@ -41,7 +45,11 @@ def test_reports_cpu_since_the_previous_reading():
 def test_the_reading_does_not_depend_on_the_calling_thread():
     """The exporter's thread reads it, not the one that registered it."""
     reader = InMemoryMetricReader()
-    register_process_cpu(MeterProvider(metric_readers=[reader]).get_meter("t"))
+    register_process_cpu(
+        PROCESS_CPU_UTILIZATION,
+        MeterProvider(metric_readers=[reader]).get_meter("t"),
+        None,
+    )
     end = time.perf_counter() + 0.3
     while time.perf_counter() < end:
         pass

@@ -68,7 +68,7 @@ def otlp_requested():
 def no_registered_metrics():
     """These tests are about configuration. A real provider with a metric to
     export would try to send it to an unreachable collector when it shuts down."""
-    with patch.object(provider, "register_observable_metrics"):
+    with patch.object(provider, "METRICS", ()):
         yield
 
 

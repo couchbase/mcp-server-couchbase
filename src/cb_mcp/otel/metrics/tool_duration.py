@@ -4,19 +4,20 @@ The middleware runs on the event loop before a sync tool is handed to a worker
 thread, so what it measures includes the wait for a thread slot, which is what
 the client experiences.
 
-Instruments come from the global meter, a no-op until ``start_metrics``
-installs a provider in the lifespan, so they are created at build time and start
+The meter is the global one, a no-op until ``start_metrics`` installs a
+provider in the lifespan, so the histogram is created at build time and starts
 recording once metrics are switched on.
 """
 
 import time
-from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from fastmcp.server.middleware import Middleware
-from opentelemetry import metrics
+from opentelemetry.metrics import Meter
 
-from .catalog import TOOL_DURATION
+if TYPE_CHECKING:
+    from ...core.spec import ServerSpec
+    from ..metrics_catalog import MetricSpec
 
 #: Bucket upper bounds in seconds, one list for every category. Edges follow the
 #: 1.0 performance results: an uncontended call is ~8.5 ms p50 and ~47 ms p95,
@@ -40,35 +41,25 @@ TOOL_DURATION_BUCKETS = (
     60,
 )
 
-if TYPE_CHECKING:
-    from ..core.spec import ServerSpec
-
 
 class ToolDurationMiddleware(Middleware):
     """Records ``mcp.tool.duration`` for every tool call."""
 
-    def __init__(self, spec: "ServerSpec", settings: Mapping[str, Any]) -> None:
-        """Do nothing on a call unless ``otel_enabled`` is set in ``settings``."""
-        self._enabled = bool(settings.get("otel_enabled"))
-        if not self._enabled:
-            return
+    def __init__(self, spec: "MetricSpec", meter: Meter, server: "ServerSpec") -> None:
         # Every tool is in exactly one category.
         self._categories = {
             tool: category
-            for category, names in spec.tools.category_tool_names.items()
+            for category, names in server.tools.category_tool_names.items()
             for tool in names
         }
-        meter = metrics.get_meter("cb_mcp")
         self._duration = meter.create_histogram(
-            TOOL_DURATION.name,
-            unit=TOOL_DURATION.unit,
-            description=TOOL_DURATION.description,
+            spec.name,
+            unit=spec.unit,
+            description=spec.description,
             explicit_bucket_boundaries_advisory=TOOL_DURATION_BUCKETS,
         )
 
     async def on_call_tool(self, context, call_next):  # type: ignore[no-untyped-def]
-        if not self._enabled:
-            return await call_next(context)
         tool_name = context.message.name
         status = "error"
         start = time.perf_counter()
@@ -94,3 +85,9 @@ class ToolDurationMiddleware(Middleware):
         return isinstance(content, dict) and (
             content.get("status") == "error" or content.get("success") is False
         )
+
+
+def register_tool_duration(
+    spec: "MetricSpec", meter: Meter, server: "ServerSpec | None"
+) -> ToolDurationMiddleware:
+    return ToolDurationMiddleware(spec, meter, server)  # type: ignore[arg-type]

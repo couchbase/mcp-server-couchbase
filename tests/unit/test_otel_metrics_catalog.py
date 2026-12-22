@@ -1,6 +1,5 @@
-"""Tests for the OpenTelemetry metric catalog (cb_mcp.otel.catalog)."""
+"""Tests for the OpenTelemetry metric catalog (cb_mcp.otel.metrics_catalog)."""
 
-import importlib
 from pathlib import Path
 
 from cb_mcp.otel import METRICS
@@ -19,10 +18,10 @@ def test_every_spec_is_complete():
         assert spec.labels is not None, spec.name
 
 
-def test_recorded_by_exists():
+def test_every_spec_says_where_it_is_wired_and_can_register():
     for spec in METRICS:
-        module, _, attr = spec.recorded_by.rpartition(".")
-        assert hasattr(importlib.import_module(module), attr), spec.name
+        assert spec.location in {"middleware", "provider"}, spec.name
+        assert callable(spec.register), spec.name
 
 
 def test_every_metric_has_a_readme_row():

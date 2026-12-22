@@ -20,6 +20,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 from fastmcp.tools import FunctionTool
+from opentelemetry import metrics
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -34,9 +35,7 @@ from ..audit import (
     warn_on_unauthenticated_http,
 )
 from ..audit.record import OUTCOME_ERROR, OUTCOME_SUCCESS
-from ..otel import start_metrics, stop_metrics
-from ..otel.tool_active import ToolActiveMiddleware
-from ..otel.tool_duration import ToolDurationMiddleware
+from ..otel import METRICS, start_metrics, stop_metrics
 from ..utils.cluster_auth_retry import wrap_with_cluster_auth_retry
 from ..utils.constants import (
     HEALTH_CHECK_PATH,
@@ -299,8 +298,9 @@ def build_app(
         auth=auth,
         # Outermost, so a duration is what the client waits, audit included.
         middleware=[
-            ToolDurationMiddleware(spec, settings),
-            ToolActiveMiddleware(settings),
+            metric.register(metric, metrics.get_meter("cb_mcp"), spec)
+            for metric in METRICS
+            if metric.location == "middleware"
         ],
     )
     _add_health_check(mcp, spec)

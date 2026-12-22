@@ -36,7 +36,7 @@ from opentelemetry.util.re import parse_env_headers
 
 from ..utils.constants import LOGGER_NAMESPACE
 from ..version import server_version
-from .catalog import register_observable_metrics
+from .metrics_catalog import METRICS
 
 logger = logging.getLogger(f"{LOGGER_NAMESPACE}.otel.provider")
 
@@ -105,7 +105,10 @@ def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[
         with patch.dict(os.environ):
             os.environ.pop("OTEL_SDK_DISABLED", None)
             provider = MeterProvider(resource=resource, metric_readers=[reader])
-        register_observable_metrics(provider.get_meter("cb_mcp"))
+        meter = provider.get_meter("cb_mcp")
+        for metric in METRICS:
+            if metric.location == "provider":
+                metric.register(metric, meter, None)
         metrics.set_meter_provider(provider)
     except Exception:
         logger.error("Failed to start OpenTelemetry metrics", exc_info=True)

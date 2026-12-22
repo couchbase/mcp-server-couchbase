@@ -1,32 +1,36 @@
-"""Tests for mcp.tool.duration (cb_mcp.otel.tool_duration)."""
+"""Tests for mcp.tool.duration (cb_mcp.otel.metrics.tool_duration)."""
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from _all_specs import ALL_SPECS
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
+from opentelemetry.metrics import NoOpMeter
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from cb_mcp.core.app import build_app
-from cb_mcp.otel.catalog import TOOL_DURATION
-from cb_mcp.otel.tool_active import ToolActiveMiddleware
-from cb_mcp.otel.tool_duration import TOOL_DURATION_BUCKETS, ToolDurationMiddleware
+from cb_mcp.otel.metrics.tool_active import ToolActiveMiddleware
+from cb_mcp.otel.metrics.tool_duration import (
+    TOOL_DURATION_BUCKETS,
+    ToolDurationMiddleware,
+    register_tool_duration,
+)
+from cb_mcp.otel.metrics_catalog import TOOL_DURATION
 
 SPEC = SimpleNamespace(
     tools=SimpleNamespace(category_tool_names={"document-kv": frozenset({"fast"})})
 )
 
 
-def _server(enabled=True):
+def _server(meter=None):
     """A server with the middleware, and a reader for what it records."""
     reader = InMemoryMetricReader()
-    provider = MeterProvider(metric_readers=[reader])
-    with patch("cb_mcp.otel.tool_duration.metrics.get_meter", provider.get_meter):
-        middleware = ToolDurationMiddleware(SPEC, {"otel_enabled": enabled})
+    meter = meter or MeterProvider(metric_readers=[reader]).get_meter("t")
+    middleware = register_tool_duration(TOOL_DURATION, meter, SPEC)
     mcp = FastMCP("t", middleware=[middleware])
 
     @mcp.tool
@@ -153,9 +157,9 @@ async def test_calls_accumulate_per_label_set():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("enabled", [False, None])
-async def test_records_nothing_when_metrics_are_off(enabled):
-    mcp, reader = _server(enabled)
+async def test_works_with_no_provider_installed():
+    """Metrics off: the global meter is a no-op and the call is unaffected."""
+    mcp, reader = _server(NoOpMeter("t"))
     async with Client(mcp) as client:
         result = await client.call_tool("fast", {})
     assert result.data == "ok"
