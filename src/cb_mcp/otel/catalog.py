@@ -92,23 +92,45 @@ PROCESS_MEMORY_USAGE = MetricSpec(
     recorded_by="cb_mcp.otel.process_memory.register_process_memory",
 )
 
+THREADPOOL_ACTIVE = MetricSpec(
+    name="mcp.threadpool.active",
+    kind="observable_gauge",
+    unit="{thread}",
+    description=(
+        "Worker threads busy running tool calls right now in this process. "
+        "Compare with the thread pool limit to see whether the process is near it."
+    ),
+    captures=(
+        "Threads currently held by synchronous tool calls (the borrowed tokens of "
+        "AnyIO's default thread limiter). Calls waiting for a free thread are "
+        "not counted, and neither are async tools."
+    ),
+    labels=(),
+    recorded_by="cb_mcp.otel.threadpool.register_threadpool",
+)
+
 #: Every exported metric. Each metric step adds its spec here.
 METRICS: tuple[MetricSpec, ...] = (
     TOOL_DURATION,
     TOOL_ACTIVE,
     PROCESS_CPU_UTILIZATION,
     PROCESS_MEMORY_USAGE,
+    THREADPOOL_ACTIVE,
 )
 
 
 def register_observable_metrics(meter: Meter) -> None:
     """Register the metrics the exporter reads, rather than ones recorded per call.
 
-    These are values we can only look up (process CPU and memory), not events we can catch.
+    These are values we can only look up (process CPU and memory, thread pool use), not events we can catch.
     Imported here because the metric's module imports this one for its spec.
+    Must be called inside the running event loop, as the thread limiter is
+    scoped to it.
     """
     from .process_cpu import register_process_cpu  # noqa: PLC0415
     from .process_memory import register_process_memory  # noqa: PLC0415
+    from .threadpool import register_threadpool  # noqa: PLC0415
 
     register_process_cpu(meter)
     register_process_memory(meter)
+    register_threadpool(meter)

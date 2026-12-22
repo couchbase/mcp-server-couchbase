@@ -4,6 +4,7 @@ import threading
 import time
 from unittest.mock import patch
 
+import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
@@ -51,7 +52,8 @@ def test_the_reading_does_not_depend_on_the_calling_thread():
     assert seen and seen[0] > 20
 
 
-def test_start_metrics_registers_it():
+@pytest.mark.asyncio
+async def test_start_metrics_registers_it():
     """``start_metrics`` is the one place metrics are registered."""
     reader = InMemoryMetricReader()
     with (

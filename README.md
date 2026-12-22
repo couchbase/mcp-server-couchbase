@@ -897,6 +897,7 @@ Every metric carries these resource attributes: `service.name`, `service.version
 | `mcp.tool.active` | UpDownCounter | `{call}` | Tool calls running right now in this process, including calls waiting for a worker thread. No labels, so it says how busy the process is, not which tools are running |
 | `process.cpu.utilization` | Gauge | `%` | CPU used by this process (all its threads), as a percentage of one core, averaged since the previous export. 100 means one core is saturated; above 100 means it is using more than one core. Not whole-machine CPU |
 | `process.memory.usage` | Gauge | `MiBy` | Physical memory held by this process (resident set size), in megabytes (1 MB = 2^20 bytes). A steady climb over time points to a leak. Not whole-machine memory |
+| `mcp.threadpool.active` | Gauge | `{thread}` | Worker threads busy running tool calls right now in this process. Compare it with the thread pool limit (`--thread-pool-size`, default 40) to see whether the process is near it. Calls waiting for a free thread are not counted, and neither are async tools |
 
 ## Client Setup
 
