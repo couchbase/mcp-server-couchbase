@@ -23,6 +23,7 @@ import sys
 from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from .constants import LOGGER_NAMESPACE
 from .logging import get_resolved_logging_config
@@ -142,6 +143,16 @@ def _redacted_settings(
             redacted[key] = value
     for key in presence_only_keys_for(spec):
         redacted[f"{key}_configured"] = bool(server_settings.get(key))
+    # The OTLP endpoint may carry credentials (https://user:secret@host), which
+    # the exporter accepts as basic auth.
+    endpoint = redacted.get("otel_exporter_otlp_endpoint")
+    if endpoint:
+        parts = urlsplit(endpoint)
+        if parts.username is not None or parts.password is not None:
+            host = parts.netloc.rpartition("@")[2]
+            redacted["otel_exporter_otlp_endpoint"] = parts._replace(
+                netloc=f"***@{host}"
+            ).geturl()
     return redacted
 
 

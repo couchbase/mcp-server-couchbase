@@ -218,3 +218,14 @@ def test_otel_report_covers_the_metrics_settings_and_never_the_headers():
         "otel_exporter_otlp_headers_configured": True,
     }
     assert otel_report({})["otel_enabled"] is False
+
+
+def test_endpoint_credentials_are_masked():
+    report = otel_report(
+        {
+            "otel_enabled": True,
+            "otel_exporter_otlp_endpoint": "https://user:s3cret@collector:4318",
+        }
+    )
+    assert report["otel_exporter_otlp_endpoint"] == "https://***@collector:4318"
+    assert "s3cret" not in str(report)

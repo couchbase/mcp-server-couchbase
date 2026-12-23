@@ -1,4 +1,4 @@
-"""``process.cpu.utilization``: CPU used by this process.
+"""``mcp.process.cpu.percent``: CPU used by this process.
 
 An observable gauge, read by the exporter when it collects, so nothing runs per
 tool call.

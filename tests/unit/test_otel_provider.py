@@ -518,7 +518,7 @@ def test_startup_log_reports_the_settings_without_header_values(set_provider, ca
         )
     provider.shutdown()
     assert "'otel_metric_export_timeout': 2000" in caplog.text
-    assert "'otel_exporter_otlp_headers': '<set>'" in caplog.text
+    assert "'otel_exporter_otlp_headers_configured': True" in caplog.text
     assert "s3cr3t" not in caplog.text
 
 

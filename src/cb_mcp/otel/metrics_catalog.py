@@ -85,7 +85,7 @@ TOOL_ACTIVE = MetricSpec(
 )
 
 PROCESS_CPU_UTILIZATION = MetricSpec(
-    name="process.cpu.utilization",
+    name="mcp.process.cpu.percent",
     kind="observable_gauge",
     unit="%",
     description=(

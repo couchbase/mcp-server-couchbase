@@ -30,6 +30,7 @@ from opentelemetry import metrics
 from opentelemetry.util.re import parse_env_headers
 
 from ..utils.constants import LOGGER_NAMESPACE
+from ..utils.environment import otel_report
 from ..version import server_version
 from .metrics_catalog import METRICS
 
@@ -148,12 +149,8 @@ def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[
     # Only what the CB_MCP_OTEL_* settings gave is reported here. The rest comes
     # from the standard OTEL_* variables or the SDK's defaults.
     configured = {
-        key: value
-        for key, value in settings.items()
-        if key.startswith("otel_") and value is not None
+        key: value for key, value in otel_report(settings).items() if value is not None
     }
-    if headers:
-        configured["otel_exporter_otlp_headers"] = "<set>"  # never the value
     logger.info(
         "OpenTelemetry metrics enabled for server '%s'; set by CB_MCP_OTEL_*: %s",
         server_id,
