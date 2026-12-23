@@ -9,7 +9,7 @@ from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
 
 from cb_mcp.otel import provider
-from cb_mcp.otel.metrics.process_memory import BYTES_PER_MB, register_process_memory
+from cb_mcp.otel.metrics.process_memory import register_process_memory
 from cb_mcp.otel.metrics_catalog import PROCESS_MEMORY_USAGE
 
 
@@ -35,9 +35,9 @@ def _registered():
     return reader
 
 
-def test_reports_the_resident_set_size_in_megabytes():
+def test_reports_the_resident_set_size_in_bytes():
     (value,) = _readings(_registered())
-    actual = psutil.Process().memory_info().rss / BYTES_PER_MB
+    actual = psutil.Process().memory_info().rss
     assert 0.5 * actual < value < 2 * actual
 
 
@@ -48,7 +48,7 @@ def test_follows_the_process_as_it_grows():
     for i in range(0, len(block), 4096):  # touch every page so it is resident
         block[i] = 1
     (after,) = _readings(reader)
-    assert after - before > 25  # megabytes
+    assert after - before > 25 * 1024 * 1024
     del block
 
 
@@ -66,7 +66,10 @@ async def test_start_metrics_registers_it():
     """``start_metrics`` is the one place metrics are registered."""
     reader = InMemoryMetricReader()
     with (
-        patch.object(provider, "PeriodicExportingMetricReader", return_value=reader),
+        patch(
+            "opentelemetry.sdk.metrics.export.PeriodicExportingMetricReader",
+            return_value=reader,
+        ),
         patch("opentelemetry.metrics.set_meter_provider"),
     ):
         started = provider.start_metrics("operational", {"otel_enabled": True})

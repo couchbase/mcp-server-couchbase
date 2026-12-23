@@ -22,7 +22,21 @@ from cb_mcp.otel.metrics.tool_duration import (
 from cb_mcp.otel.metrics_catalog import TOOL_DURATION
 
 SPEC = SimpleNamespace(
-    tools=SimpleNamespace(category_tool_names={"document-kv": frozenset({"fast"})})
+    tools=SimpleNamespace(
+        category_tool_names={
+            "document-kv": frozenset(
+                {
+                    "fast",
+                    "slow",
+                    "broken",
+                    "error_status",
+                    "success_false",
+                    "success_true",
+                    "status_ok",
+                }
+            )
+        }
+    )
 )
 
 
@@ -129,12 +143,15 @@ async def test_status_follows_the_returned_result(tool, status):
 
 
 @pytest.mark.asyncio
-async def test_tool_outside_every_category_has_no_category_label():
+async def test_a_tool_the_server_does_not_list_is_not_recorded():
+    """Otherwise every made-up tool name would add a series."""
     mcp, reader = _server()
     async with Client(mcp) as client:
-        await client.call_tool("uncategorised", {})
-    (point,) = _points(reader)
-    assert "category" not in point.attributes
+        result = await client.call_tool("uncategorised", {})
+        with pytest.raises(ToolError):
+            await client.call_tool("no_such_tool", {})
+    assert result.data == "ok"
+    assert _points(reader) == []
 
 
 @pytest.mark.asyncio
@@ -171,8 +188,23 @@ def test_every_server_registers_the_metrics_middleware_once(spec):
     mcp = build_app(
         spec,
         tools=[],
-        settings={"transport": "http"},
+        settings={"transport": "http", "otel_enabled": True},
         provider_factory=MagicMock,
     )
     for cls in (ToolDurationMiddleware, ToolActiveMiddleware):
         assert len([m for m in mcp.middleware if isinstance(m, cls)]) == 1
+
+
+@pytest.mark.parametrize("spec", ALL_SPECS, ids=lambda s: s.id)
+def test_no_metrics_middleware_when_metrics_are_off(spec):
+    mcp = build_app(
+        spec,
+        tools=[],
+        settings={"transport": "http"},
+        provider_factory=MagicMock,
+    )
+    assert not [
+        m
+        for m in mcp.middleware
+        if isinstance(m, ToolDurationMiddleware | ToolActiveMiddleware)
+    ]

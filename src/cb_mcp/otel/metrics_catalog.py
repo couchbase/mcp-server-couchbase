@@ -105,10 +105,10 @@ PROCESS_CPU_UTILIZATION = MetricSpec(
 PROCESS_MEMORY_USAGE = MetricSpec(
     name="process.memory.usage",
     kind="observable_gauge",
-    unit="MiBy",
+    unit="By",
     description=(
-        "Physical memory held by this process (resident set size), in megabytes "
-        "(1 MB = 2^20 bytes). A steady climb over time points to a leak."
+        "Physical memory held by this process (resident set size), in bytes. "
+        "A steady climb over time points to a leak."
     ),
     captures=(
         "Resident set size of this process at the time of the export: memory "

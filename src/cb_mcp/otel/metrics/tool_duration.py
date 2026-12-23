@@ -61,6 +61,11 @@ class ToolDurationMiddleware(Middleware):
 
     async def on_call_tool(self, context, call_next):  # type: ignore[no-untyped-def]
         tool_name = context.message.name
+        category = self._categories.get(tool_name)
+        if category is None:
+            # Not a tool of this server. Recording it would let a caller create
+            # a new series with every made-up name.
+            return await call_next(context)
         status = "error"
         start = time.perf_counter()
         try:
@@ -68,11 +73,10 @@ class ToolDurationMiddleware(Middleware):
             status = "error" if self._is_error(result) else "success"
             return result
         finally:
-            attributes = {"tool_name": tool_name, "status": status}
-            category = self._categories.get(tool_name)
-            if category:
-                attributes["category"] = category
-            self._duration.record(time.perf_counter() - start, attributes)
+            self._duration.record(
+                time.perf_counter() - start,
+                {"tool_name": tool_name, "status": status, "category": category},
+            )
 
     @staticmethod
     def _is_error(result) -> bool:  # type: ignore[no-untyped-def]

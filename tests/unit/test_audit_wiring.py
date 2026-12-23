@@ -164,16 +164,18 @@ def test_startup_records_report_the_enforced_surface(tmp_path):
 def test_the_configuration_record_states_the_metrics_settings(tmp_path):
     """Metrics export sends data to an operator-chosen endpoint, so it is recorded."""
     spec = next(s for s in ALL_SPECS if s.audit_package is not None)
-    _run_lifespan(
-        spec,
-        _audit_config(tmp_path),
-        tmp_path,
-        extra_settings={
-            "otel_enabled": True,
-            "otel_exporter_otlp_endpoint": "http://collector:4318",
-            "otel_exporter_otlp_headers": "authorization=Bearer s3cr3t",
-        },
-    )
+    # Only the record is under test, not the exporter, so nothing is started.
+    with patch("cb_mcp.core.app.start_metrics", return_value=None):
+        _run_lifespan(
+            spec,
+            _audit_config(tmp_path),
+            tmp_path,
+            extra_settings={
+                "otel_enabled": True,
+                "otel_exporter_otlp_endpoint": "http://collector:4318",
+                "otel_exporter_otlp_headers": "authorization=Bearer s3cr3t",
+            },
+        )
 
     raw = (
         (tmp_path / "audit.log").read_text()

@@ -25,7 +25,6 @@ import os
 import uuid
 from collections.abc import Mapping
 from typing import Any
-from unittest.mock import patch
 
 from opentelemetry import metrics
 from opentelemetry.util.re import parse_env_headers
@@ -33,20 +32,6 @@ from opentelemetry.util.re import parse_env_headers
 from ..utils.constants import LOGGER_NAMESPACE
 from ..version import server_version
 from .metrics_catalog import METRICS
-
-# The SDK and the exporter come with the "observability" extra. Without it the
-# server still runs and the metric code stays a no-op.
-try:
-    from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
-        OTLPMetricExporter,
-    )
-    from opentelemetry.sdk.metrics import MeterProvider
-    from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
-    from opentelemetry.sdk.resources import SERVICE_NAME, Resource
-except ImportError:
-    SDK_INSTALLED = False
-else:
-    SDK_INSTALLED = True
 
 logger = logging.getLogger(f"{LOGGER_NAMESPACE}.otel.provider")
 
@@ -57,15 +42,23 @@ def _warn_on_clashes(settings: Mapping[str, Any]) -> None:
     """Warn for each ``otel_*`` setting whose standard variable is also set.
 
     ``CB_MCP_OTEL_X_Y`` is the standard ``OTEL_X_Y``, so the setting ``otel_x_y``
-    names the variable once upper-cased. Values are not compared: being set in
-    both places is the clash. The setting wins, because it is passed to the SDK
-    explicitly, which beats the environment.
+    names the variable once upper-cased. The endpoint and the headers also have
+    a metrics-only variable (``OTEL_EXPORTER_OTLP_METRICS_ENDPOINT``), which the
+    SDK prefers over the generic one, so that is checked too. Values are not
+    compared: being set in both places is the clash. The setting wins, because
+    it is passed to the SDK explicitly, which beats the environment.
     """
     for key, value in settings.items():
         if key.startswith("otel_") and key != "otel_enabled" and value is not None:
             name = key.upper()
-            if name in os.environ:
-                logger.warning("CB_MCP_%s is set, so %s is ignored.", name, name)
+            names = [name]
+            if key in ("otel_exporter_otlp_endpoint", "otel_exporter_otlp_headers"):
+                names.append(name.replace("OTLP_", "OTLP_METRICS_"))
+            for variable in names:
+                if variable in os.environ:
+                    logger.warning(
+                        "CB_MCP_%s is set, so %s is ignored.", name, variable
+                    )
 
 
 def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[no-untyped-def]
@@ -76,7 +69,19 @@ def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[
     """
     if not settings.get("otel_enabled"):
         return None
-    if not SDK_INSTALLED:
+    # The SDK and the exporter come with the "observability" extra. They are
+    # imported here, after the enabled check, so a server with metrics off never
+    # loads them. Without the extra the server still runs and metrics stay a no-op.
+    try:
+        from opentelemetry.exporter.otlp.proto.http.metric_exporter import (  # noqa: PLC0415
+            OTLPMetricExporter,
+        )
+        from opentelemetry.sdk.metrics import MeterProvider  # noqa: PLC0415
+        from opentelemetry.sdk.metrics.export import (  # noqa: PLC0415
+            PeriodicExportingMetricReader,
+        )
+        from opentelemetry.sdk.resources import SERVICE_NAME, Resource  # noqa: PLC0415
+    except ImportError:
         logger.error(
             "CB_MCP_OTEL_ENABLED is true but the OpenTelemetry SDK is not "
             "installed, so no metrics are exported. Install the extra: "
@@ -97,6 +102,8 @@ def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[
     if settings.get("otel_service_name"):
         attributes[SERVICE_NAME] = settings["otel_service_name"]
 
+    reader = None
+    provider = None
     try:
         # A None argument leaves that value to the SDK's own OTEL_* variable.
         reader = PeriodicExportingMetricReader(
@@ -115,13 +122,16 @@ def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[
             resource = resource.merge(Resource({SERVICE_NAME: DEFAULT_SERVICE_NAME}))
         # The MeterProvider reads OTEL_SDK_DISABLED in its constructor and takes
         # no argument for it, so an explicit CB_MCP_OTEL_ENABLED=true hides the
-        # variable for that one call. patch.dict restores the environment after,
-        # even if the constructor raises.
-        if os.environ.get("OTEL_SDK_DISABLED", "").strip().lower() == "true":
-            logger.warning("CB_MCP_OTEL_ENABLED overrides OTEL_SDK_DISABLED=true.")
-        with patch.dict(os.environ):
-            os.environ.pop("OTEL_SDK_DISABLED", None)
+        # variable for that one call and puts it back after, even if the
+        # constructor raises.
+        sdk_disabled = os.environ.pop("OTEL_SDK_DISABLED", None)
+        try:
             provider = MeterProvider(resource=resource, metric_readers=[reader])
+        finally:
+            if sdk_disabled is not None:
+                os.environ["OTEL_SDK_DISABLED"] = sdk_disabled
+        if sdk_disabled is not None and sdk_disabled.strip().lower() == "true":
+            logger.warning("CB_MCP_OTEL_ENABLED overrides OTEL_SDK_DISABLED=true.")
         meter = provider.get_meter("cb_mcp")
         for metric in METRICS:
             if metric.location == "provider":
@@ -129,6 +139,10 @@ def start_metrics(server_id: str, settings: Mapping[str, Any]):  # type: ignore[
         metrics.set_meter_provider(provider)
     except Exception:
         logger.error("Failed to start OpenTelemetry metrics", exc_info=True)
+        # The reader's export thread is already running, and the lifespan only
+        # receives None, so stop what was built here.
+        if reader is not None:
+            stop_metrics(provider or reader)
         return None
 
     # Only what the CB_MCP_OTEL_* settings gave is reported here. The rest comes

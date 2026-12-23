@@ -301,10 +301,12 @@ def build_app(
         lifespan=app_lifespan,
         auth=auth,
         # Outermost, so a duration is what the client waits, audit included.
+        # Left out when metrics are off, so a disabled server does no per-call
+        # work and the caller middleware never collects identities nothing reads.
         middleware=[
             metric.register(metric, metrics.get_meter("cb_mcp"), spec)
             for metric in METRICS
-            if metric.location == "middleware"
+            if metric.location == "middleware" and settings.get("otel_enabled")
         ],
     )
     _add_health_check(mcp, spec)

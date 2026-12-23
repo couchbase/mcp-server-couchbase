@@ -48,11 +48,14 @@ async def test_counts_threads_held_by_running_calls():
     reader = _registered()
     assert _readings(reader) == [0]
     release = threading.Event()
-    async with anyio.create_task_group() as group:
-        for _ in range(3):
-            group.start_soon(partial(to_thread.run_sync, release.wait))
-        await _wait_for(reader, 3)
-        release.set()
+    try:
+        async with anyio.create_task_group() as group:
+            for _ in range(3):
+                group.start_soon(partial(to_thread.run_sync, release.wait))
+            await _wait_for(reader, 3)
+            release.set()
+    finally:
+        release.set()  # a failed wait must not leave the workers blocked
     assert _readings(reader) == [0]
 
 
@@ -68,6 +71,7 @@ async def test_calls_waiting_for_a_thread_are_not_counted():
             await _wait_for(reader, 2)
             release.set()
     finally:
+        release.set()  # a failed wait must not leave the workers blocked
         to_thread.current_default_thread_limiter().total_tokens = 40
 
 
@@ -76,7 +80,10 @@ async def test_start_metrics_registers_it():
     """``start_metrics`` is the one place metrics are registered."""
     reader = InMemoryMetricReader()
     with (
-        patch.object(provider, "PeriodicExportingMetricReader", return_value=reader),
+        patch(
+            "opentelemetry.sdk.metrics.export.PeriodicExportingMetricReader",
+            return_value=reader,
+        ),
         patch("opentelemetry.metrics.set_meter_provider"),
     ):
         started = provider.start_metrics("operational", {"otel_enabled": True})

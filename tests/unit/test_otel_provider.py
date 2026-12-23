@@ -7,6 +7,7 @@ patch ``set_meter_provider`` and never touch the real global.
 import gzip
 import logging
 import os
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -123,7 +124,7 @@ def _export_one_metric(provider) -> None:
 def test_a_missing_sdk_is_logged_and_nothing_starts(set_provider, caplog):
     """Without the "observability" extra, enabling metrics logs how to fix it."""
     with (
-        patch.object(provider, "SDK_INSTALLED", False),
+        patch.dict(sys.modules, {"opentelemetry.sdk.metrics": None}),
         caplog.at_level(logging.ERROR, logger=LOGGER),
     ):
         assert start_metrics(otel_enabled=True) is None
@@ -323,7 +324,9 @@ def _reader_of(start):
         created.append(reader)
         return reader
 
-    with patch("cb_mcp.otel.provider.PeriodicExportingMetricReader", capture):
+    with patch(
+        "opentelemetry.sdk.metrics.export.PeriodicExportingMetricReader", capture
+    ):
         provider = start()
     return provider, created[0]
 
@@ -558,3 +561,64 @@ def test_metrics_are_off_by_default():
     assert result.exit_code == 0, result.output
     assert seen["otel_enabled"] is False
     assert all(v is None for k, v in seen.items() if k != "otel_enabled")
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "variable"),
+    [
+        (
+            "otel_exporter_otlp_endpoint",
+            "http://collector:4318",
+            "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        ),
+        (
+            "otel_exporter_otlp_headers",
+            "x-api-key=k",
+            "OTEL_EXPORTER_OTLP_METRICS_HEADERS",
+        ),
+    ],
+)
+def test_metrics_only_variable_clash_warns(
+    set_provider, monkeypatch, caplog, setting, value, variable
+):
+    monkeypatch.setenv(variable, "something-else")
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        provider = start_metrics(**{setting: value})
+    provider.shutdown()
+    assert f"{setting.upper()} is set, so {variable} is ignored" in caplog.text
+
+
+def test_only_otel_sdk_disabled_is_touched_and_it_is_put_back(
+    set_provider, monkeypatch
+):
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
+    monkeypatch.setenv("UNRELATED_SETTING", "kept")
+    provider = start_metrics()
+    provider.shutdown()
+    assert os.environ["OTEL_SDK_DISABLED"] == "true"
+    assert os.environ["UNRELATED_SETTING"] == "kept"
+
+
+def test_a_failed_start_shuts_the_reader_down(set_provider, caplog):
+    """A reader that was built keeps an export thread running until it is shut down."""
+    built = []
+
+    def capture(*args, **kwargs):
+        reader = PeriodicExportingMetricReader(*args, **kwargs)
+        built.append(reader)
+        return reader
+
+    with (
+        patch(
+            "opentelemetry.sdk.metrics.export.PeriodicExportingMetricReader", capture
+        ),
+        patch(
+            "opentelemetry.sdk.metrics.MeterProvider.get_meter",
+            side_effect=RuntimeError,
+        ),
+        caplog.at_level(logging.ERROR, logger=LOGGER),
+    ):
+        assert start_metrics() is None
+    (reader,) = built
+    assert reader._shutdown
+    set_provider.assert_not_called()

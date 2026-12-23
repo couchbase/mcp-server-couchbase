@@ -65,7 +65,10 @@ async def test_start_metrics_registers_it():
     """``start_metrics`` is the one place metrics are registered."""
     reader = InMemoryMetricReader()
     with (
-        patch.object(provider, "PeriodicExportingMetricReader", return_value=reader),
+        patch(
+            "opentelemetry.sdk.metrics.export.PeriodicExportingMetricReader",
+            return_value=reader,
+        ),
         patch("opentelemetry.metrics.set_meter_provider"),
     ):
         started = provider.start_metrics("operational", {"otel_enabled": True})

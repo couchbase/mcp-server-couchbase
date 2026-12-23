@@ -14,17 +14,15 @@ if TYPE_CHECKING:
     from ...core.spec import ServerSpec
     from ..metrics_catalog import MetricSpec
 
-BYTES_PER_MB = 1024 * 1024
-
 
 def register_process_memory(
     spec: "MetricSpec", meter: Meter, server: "ServerSpec | None"
 ) -> None:
-    """Report this process's resident set size, in megabytes (2^20 bytes)."""
+    """Report this process's resident set size, in bytes."""
     process = psutil.Process()
 
     def observe(options: CallbackOptions) -> Iterable[Observation]:
-        yield Observation(process.memory_info().rss / BYTES_PER_MB)
+        yield Observation(process.memory_info().rss)
 
     meter.create_observable_gauge(
         spec.name, callbacks=[observe], unit=spec.unit, description=spec.description
