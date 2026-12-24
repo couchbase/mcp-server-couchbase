@@ -10,7 +10,6 @@ from typing import Any
 
 from fastmcp import Context
 from fastmcp.server.dependencies import get_access_token
-from lark_sqlpp import modifies_data, modifies_structure, parse_sqlpp
 
 from ...audit import state as audit_state
 from ...audit.exceptions import ReadOnlyWriteBlockedError, StatementScopeDeniedError
@@ -111,43 +110,10 @@ def _is_explain_statement(query: str) -> bool:
     return re.match(r"^EXPLAIN\s", normalized) is not None
 
 
-# Top-level SQL++ grammar rules that only read data. Every other statement
-# class — DML, DDL, and DCL (GRANT/REVOKE) — is treated as a write.
-_READ_ONLY_STATEMENT_RULES = frozenset({"dql_statement", "utility_statement"})
-
-
-def _blocked_write_kind(parsed_query: Any) -> str | None:
-    """Classify a parsed SQL++ statement for the read-only write guard.
-
-    Returns ``None`` when every top-level statement only reads data (a DQL or
-    utility statement such as SELECT/INFER/ADVISE). Otherwise returns a short
-    label describing why the query is blocked: ``"data"`` (DML), ``"structure"``
-    (DDL), ``"privilege"`` (DCL — GRANT/REVOKE), or a generic ``"write"``.
-
-    Deny-by-default: the block decision comes from the read-only allow-list, not
-    from enumerating forbidden classes. lark-sqlpp's ``modifies_data`` /
-    ``modifies_structure`` only visit DML/DDL nodes, so DCL statements slip past
-    them (both return False for GRANT/REVOKE); classifying by the top-level rule
-    instead closes that gap and also blocks any future non-read statement class.
-    When lark-sqlpp gains a dedicated DCL checker we can fold it into the label
-    here, but the guard no longer depends on it.
-    """
-    categories = {
-        str(child.data)
-        for node in parsed_query.iter_subtrees()
-        if node.data == "statement"
-        for child in node.children
-        if hasattr(child, "data")
-    }
-    if categories and categories <= _READ_ONLY_STATEMENT_RULES:
-        return None
-    if modifies_data(parsed_query):
-        return "data"
-    if modifies_structure(parsed_query):
-        return "structure"
-    if "dcl_statement" in categories:
-        return "privilege"
-    return "write"
+# Error code the Query Service returns for a write statement sent with the
+# ``readonly`` request option ("The server or request is read-only and cannot
+# accept this write statement").
+_READONLY_VIOLATION_CODE = 1000
 
 
 def run_sql_plus_plus_query(
@@ -196,58 +162,6 @@ def run_sql_plus_plus_query(
     lacks_write_scope = token is not None and SCOPE_WRITE not in (token.scopes or [])
     block_query_writes = read_only_mode or lacks_write_scope
 
-    # Classification and the write guard both run *before* the cluster is
-    # touched. Connecting first meant an unreachable cluster or a missing
-    # bucket raised before the statement was ever inspected, so a failed
-    # attempt to run DML was recorded against the query *read* id — and read
-    # ids are filterable, so "someone tried to UPDATE and it failed" could be
-    # filtered out of the audit log by an operator turning read noise down.
-    # Nothing here does I/O: read-only mode and the token both come from the
-    # request context.
-    #
-    # It also means a statement the guard refuses is now refused without a
-    # connection attempt, so the caller gets the accurate reason (blocked)
-    # rather than whatever connection error happened to come first.
-    # EXPLAIN statements are always safe to execute and should bypass write checks.
-    is_explain = _is_explain_statement(query)
-
-    # The parse exists for the write guard alone. Auditing does not need it:
-    # `query` is a single audit event whatever the statement does, so a call
-    # with writes allowed is not parsed at all.
-    if block_query_writes and not is_explain:
-        kind = _blocked_write_kind(parse_sqlpp(query))
-
-        if kind is not None:
-            if lacks_write_scope and not read_only_mode:
-                # lacks_write_scope implies token is not None here.
-                held_scopes = sorted(set(token.scopes or []))
-                msg = (
-                    f"SQL++ {kind} modification requires the "
-                    f"'{SCOPE_WRITE}' scope; token scopes are {held_scopes}."
-                )
-                logger.warning(msg)
-                audit_state.record_refusal(
-                    event_id=StatementScopeDeniedError.audit_event.id,
-                    event_name=StatementScopeDeniedError.audit_event.event_name,
-                    outcome=StatementScopeDeniedError.audit_outcome,
-                    reason=StatementScopeDeniedError.audit_reason,
-                    required_scope="write",
-                    statement_kind=kind,
-                )
-                raise StatementScopeDeniedError(msg)
-            msg = f"{kind.capitalize()} modification query is not allowed in read-only mode"
-            logger.error(msg)
-            audit_state.record_refusal(
-                event_id=ReadOnlyWriteBlockedError.audit_event.id,
-                event_name=ReadOnlyWriteBlockedError.audit_event.event_name,
-                outcome=ReadOnlyWriteBlockedError.audit_outcome,
-                reason=ReadOnlyWriteBlockedError.audit_reason,
-                statement_kind=kind,
-            )
-            raise ReadOnlyWriteBlockedError(msg)
-
-    # Only now is the cluster touched. Everything above is a policy
-    # decision made from the request context alone.
     cluster = get_cluster_connection(ctx)
     bucket = connect_to_bucket(cluster, bucket_name)
 
@@ -259,10 +173,14 @@ def run_sql_plus_plus_query(
         )
 
         results = []
-        # Reached only for read-only queries (or when writes are allowed).
+        options: dict[str, Any] = _query_correlation_options()
+        if block_query_writes:
+            # The Query Service itself rejects any write statement (DML, DDL,
+            # DCL, and writes made by a UDF) sent with the ``readonly`` option.
+            # EXPLAIN of a write is allowed, as it only plans the statement.
+            options["read_only"] = True
         # Forward named parameters only when provided so existing callers that
         # pass none keep the exact previous behaviour.
-        options = _query_correlation_options()
         result = (
             scope.query(query, named_parameters=named_parameters, **options)
             if named_parameters is not None
@@ -275,6 +193,39 @@ def run_sql_plus_plus_query(
         )
         return results
     except Exception as e:
+        error_context = getattr(e, "error_context", None)
+        if (
+            block_query_writes
+            and getattr(error_context, "first_error_code", None)
+            == _READONLY_VIOLATION_CODE
+        ):
+            # The server does not say what kind of write it was, so the refusal
+            # carries no statement kind.
+            if lacks_write_scope and not read_only_mode:
+                # lacks_write_scope implies token is not None here.
+                held_scopes = sorted(set(token.scopes or []))
+                msg = (
+                    f"SQL++ write requires the '{SCOPE_WRITE}' scope; "
+                    f"token scopes are {held_scopes}."
+                )
+                logger.warning(msg)
+                audit_state.record_refusal(
+                    event_id=StatementScopeDeniedError.audit_event.id,
+                    event_name=StatementScopeDeniedError.audit_event.event_name,
+                    outcome=StatementScopeDeniedError.audit_outcome,
+                    reason=StatementScopeDeniedError.audit_reason,
+                    required_scope="write",
+                )
+                raise StatementScopeDeniedError(msg) from e
+            msg = "Write query is not allowed in read-only mode"
+            logger.warning(msg)
+            audit_state.record_refusal(
+                event_id=ReadOnlyWriteBlockedError.audit_event.id,
+                event_name=ReadOnlyWriteBlockedError.audit_event.event_name,
+                outcome=ReadOnlyWriteBlockedError.audit_outcome,
+                reason=ReadOnlyWriteBlockedError.audit_reason,
+            )
+            raise ReadOnlyWriteBlockedError(msg) from e
         logger.error(f"Error running query: {e!s}", exc_info=True)
         # The full SDK dump stays in the log; the client gets the short message.
         raise RuntimeError(error_message(e)) from e

@@ -430,7 +430,6 @@ dependencies = [
     { name = "couchbase-operational-insights" },
     { name = "fastmcp" },
     { name = "httptools" },
-    { name = "lark-sqlpp" },
     { name = "openai" },
     { name = "opentelemetry-api" },
     { name = "psutil" },
@@ -470,7 +469,6 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'dev'", specifier = ">=42.0.0,<52.0.0" },
     { name = "fastmcp", specifier = ">=3.4.3,<4.0.0" },
     { name = "httptools", specifier = ">=0.8.0,<1.0.0" },
-    { name = "lark-sqlpp", specifier = ">=0.2.1" },
     { name = "openai", specifier = ">=3.0.0,<4.0.0" },
     { name = "opentelemetry-api", specifier = ">=1.30.0,<2.0.0" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'observability'", specifier = ">=1.30.0,<2.0.0" },
@@ -1371,27 +1369,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/43/4b/674af6ef2f97d56f0ab5153bf0bfa28ccb6c3ed4d1babf4305449668807b/keyring-25.7.0.tar.gz", hash = "sha256:fe01bd85eb3f8fb3dd0405defdeac9a5b4f6f0439edbb3149577f244a2e8245b", size = 63516, upload-time = "2025-11-16T16:26:09.482Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/81/db/e655086b7f3a705df045bf0933bdd9c2f79bb3c97bfef1384598bb79a217/keyring-25.7.0-py3-none-any.whl", hash = "sha256:be4a0b195f149690c166e850609a477c532ddbfbaed96a404d4e43f8d5e2689f", size = 39160, upload-time = "2025-11-16T16:26:08.402Z" },
-]
-
-[[package]]
-name = "lark"
-version = "1.3.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/da/34/28fff3ab31ccff1fd4f6c7c7b0ceb2b6968d8ea4950663eadcb5720591a0/lark-1.3.1.tar.gz", hash = "sha256:b426a7a6d6d53189d318f2b6236ab5d6429eaf09259f1ca33eb716eed10d2905", size = 382732, upload-time = "2025-10-27T18:25:56.653Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/82/3d/14ce75ef66813643812f3093ab17e46d3a206942ce7376d31ec2d36229e7/lark-1.3.1-py3-none-any.whl", hash = "sha256:c629b661023a014c37da873b4ff58a817398d12635d3bbb2c5a03be7fe5d1e12", size = 113151, upload-time = "2025-10-27T18:25:54.882Z" },
-]
-
-[[package]]
-name = "lark-sqlpp"
-version = "0.3.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "lark" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/b1/ba/f598ba2b87eda38fe9b1ee7afaf320e8e8445ce38c75cc7d35ed7cda16d0/lark_sqlpp-0.3.1.tar.gz", hash = "sha256:1cf71da65b0ca50ef934961a185a9ea7cb7c7151709567fe15785ee096c9c58a", size = 16908, upload-time = "2026-11-19T18:25:00.619Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/9c/4e/180f1d48588b35bd8f4e40fbab6691069b565f419ecd5f1c1bbd459d3d83/lark_sqlpp-0.3.1-py3-none-any.whl", hash = "sha256:21bc393e3887e591bc2a85f8af4e37bef45b35c17e73d1a63665be130e7094d5", size = 11228, upload-time = "2026-11-19T18:24:59.593Z" },
 ]
 
 [[package]]

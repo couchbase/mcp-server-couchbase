@@ -4,8 +4,9 @@ Covers behaviors that the integration suite cannot reach because they
 require a real Couchbase cluster failure or a deliberately-crafted SQL++
 statement to trigger a read-only block:
 
-- run_sql_plus_plus_query: read-only-mode write blocking (DML and DDL),
-  EXPLAIN passthrough, and error propagation.
+- run_sql_plus_plus_query: the ``readonly`` option sent in read-only mode, the
+  server's write rejection mapped to ReadOnlyWriteBlockedError, and error
+  propagation.
 - explain_sql_plus_plus_query: empty-query validation and EXPLAIN prefixing.
 - get_schema_for_collection / run_cluster_query: error propagation.
 - _run_query_tool_with_empty_message: extra_payload merging on empty results.
@@ -20,10 +21,9 @@ from unittest.mock import MagicMock
 import pytest
 from fastmcp import FastMCP
 from jsonschema import validate
-from lark_sqlpp import modifies_data, modifies_structure, parse_sqlpp
 
+from cb_mcp.audit.exceptions import ReadOnlyWriteBlockedError
 from cb_mcp.tools.operational.query import (
-    _blocked_write_kind,
     _run_query_tool_with_empty_message,
     explain_sql_plus_plus_query,
     get_longest_running_queries,
@@ -63,76 +63,108 @@ def _make_ctx(*, read_only_mode: bool = True):
     return ctx, cluster, scope
 
 
+def _readonly_violation() -> Exception:
+    """The SDK error the Query Service raises for a write sent with ``readonly``."""
+    error = Exception("streaming operation failed")
+    error.error_context = SimpleNamespace(  # type: ignore[attr-defined]
+        first_error_code=1000,
+        first_error_message=(
+            "The server or request is read-only and cannot accept this write statement."
+        ),
+    )
+    return error
+
+
 class TestRunSqlPlusPlusQueryReadOnly:
-    """Read-only mode must block DML/DDL but allow EXPLAIN passthrough."""
+    """Read-only mode sends the ``readonly`` option; the server rejects writes."""
 
-    def test_data_modification_blocked_in_read_only_mode(self) -> None:
-        """UPDATE in read-only mode must raise ValueError before hitting the cluster."""
+    def test_read_only_mode_sends_the_readonly_option(self) -> None:
         ctx, _, scope = _make_ctx(read_only_mode=True)
 
-        with pytest.raises(ValueError, match="Data modification query is not allowed"):
-            run_sql_plus_plus_query(
-                ctx, "b", "s", "UPDATE users SET age = 25 WHERE id = 1"
-            )
+        run_sql_plus_plus_query(ctx, "b", "s", "SELECT 1")
 
-        # Query must not have been forwarded to the cluster.
-        scope.query.assert_not_called()
+        assert scope.query.call_args.kwargs["read_only"] is True
 
-    def test_structure_modification_blocked_in_read_only_mode(self) -> None:
-        """CREATE INDEX in read-only mode must raise ValueError."""
+    def test_readonly_option_is_not_sent_when_writes_are_allowed(self) -> None:
+        ctx, _, scope = _make_ctx(read_only_mode=False)
+
+        run_sql_plus_plus_query(ctx, "b", "s", "UPDATE users SET age = 25")
+
+        assert "read_only" not in scope.query.call_args.kwargs
+
+    def test_named_parameters_are_forwarded_with_the_readonly_option(self) -> None:
         ctx, _, scope = _make_ctx(read_only_mode=True)
 
-        with pytest.raises(
-            ValueError, match="Structure modification query is not allowed"
-        ):
-            run_sql_plus_plus_query(ctx, "b", "s", "CREATE INDEX idx ON users(name)")
+        run_sql_plus_plus_query(
+            ctx, "b", "s", "SELECT * FROM users WHERE id = $id", {"id": 1}
+        )
 
-        scope.query.assert_not_called()
+        kwargs = scope.query.call_args.kwargs
+        assert kwargs["named_parameters"] == {"id": 1}
+        assert kwargs["read_only"] is True
 
-    def test_grant_blocked_in_read_only_mode(self) -> None:
-        """GRANT (SQL++ DCL) in read-only mode must raise before hitting the cluster.
-
-        Regression guard for the read-only bypass reported against DCL: lark-sqlpp
-        classifies GRANT/REVOKE as neither data nor structure modification, so the
-        old ``modifies_data``/``modifies_structure`` gate let them through. The
-        deny-by-default guard must now block them.
-        """
-        ctx, _, scope = _make_ctx(read_only_mode=True)
-
-        with pytest.raises(
-            ValueError, match="Privilege modification query is not allowed"
-        ):
-            run_sql_plus_plus_query(
-                ctx, "b", "s", "GRANT cluster_admin ON default TO attacker_user"
-            )
-
-        scope.query.assert_not_called()
-
-    def test_revoke_blocked_in_read_only_mode(self) -> None:
-        """REVOKE (SQL++ DCL) in read-only mode must also be blocked."""
-        ctx, _, scope = _make_ctx(read_only_mode=True)
-
-        with pytest.raises(
-            ValueError, match="Privilege modification query is not allowed"
-        ):
-            run_sql_plus_plus_query(
-                ctx, "b", "s", "REVOKE query_select ON `travel-sample` FROM alice"
-            )
-
-        scope.query.assert_not_called()
-
-    def test_explain_bypasses_read_only_check(self) -> None:
-        """EXPLAIN of a DML query must NOT be blocked — EXPLAIN is read-only."""
+    def test_explain_of_a_write_runs_in_read_only_mode(self) -> None:
+        """EXPLAIN only plans the statement; the server allows it under readonly."""
         ctx, _, scope = _make_ctx(read_only_mode=True)
         scope.query.return_value = iter([{"plan": "..."}])
 
-        # Should not raise.
         result = run_sql_plus_plus_query(
             ctx, "b", "s", "EXPLAIN UPDATE users SET x = 1"
         )
 
         assert result == [{"plan": "..."}]
         scope.query.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "UPDATE users SET age = 25 WHERE id = 1",
+            "DELETE FROM users WHERE id = 1",
+            "INSERT INTO users (KEY, VALUE) VALUES ('k', {})",
+            "CREATE INDEX idx ON users(name)",
+            "GRANT cluster_admin ON default TO attacker_user",
+            "REVOKE query_select ON `travel-sample` FROM alice",
+        ],
+    )
+    def test_server_rejection_is_reported_as_a_read_only_block(
+        self, query: str
+    ) -> None:
+        """The server answers error 1000; the tool turns it into the usual refusal."""
+        ctx, _, scope = _make_ctx(read_only_mode=True)
+        violation = _readonly_violation()
+        scope.query.side_effect = violation
+
+        with pytest.raises(
+            ReadOnlyWriteBlockedError, match="not allowed in read-only mode"
+        ) as info:
+            run_sql_plus_plus_query(ctx, "b", "s", query)
+
+        assert isinstance(info.value, ValueError)
+        assert info.value.__cause__ is violation
+
+    def test_rejection_raised_while_streaming_rows_is_also_mapped(self) -> None:
+        """The SDK streams results, so the error can surface during iteration."""
+        ctx, _, scope = _make_ctx(read_only_mode=True)
+
+        def rows():
+            raise _readonly_violation()
+            yield  # pragma: no cover - makes this a generator
+
+        scope.query.return_value = rows()
+
+        with pytest.raises(ReadOnlyWriteBlockedError):
+            run_sql_plus_plus_query(ctx, "b", "s", "UPDATE users SET age = 25")
+
+    def test_other_server_errors_are_not_reported_as_a_block(self) -> None:
+        ctx, _, scope = _make_ctx(read_only_mode=True)
+        error = Exception("dump")
+        error.error_context = SimpleNamespace(  # type: ignore[attr-defined]
+            first_error_code=3000, first_error_message="syntax error"
+        )
+        scope.query.side_effect = error
+
+        with pytest.raises(RuntimeError, match="3000: syntax error"):
+            run_sql_plus_plus_query(ctx, "b", "s", "SELEC 1")
 
     def test_writes_allowed_when_read_only_mode_false(self) -> None:
         """With read-only mode off, DML must pass through."""
@@ -235,10 +267,6 @@ class TestGetSchemaForCollection:
     def test_escapes_embedded_backtick_in_collection_name(self) -> None:
         """A collection_name containing a backtick must not be able to close
         the identifier early and inject a second SQL++ statement.
-
-        read_only_mode=False here to isolate query construction from the
-        separate, pre-existing lark_sqlpp INFER-parsing quirk covered by
-        test_infer_with_doubled_backtick_is_unparseable_by_write_guard below.
         """
         ctx, _, scope = _make_ctx(read_only_mode=False)
         scope.query.return_value = iter([])
@@ -248,21 +276,6 @@ class TestGetSchemaForCollection:
 
         query = scope.query.call_args[0][0]
         assert query == "INFER `x``; DELETE FROM ``users`"
-
-    def test_infer_with_doubled_backtick_is_unparseable_by_write_guard(self) -> None:
-        """Known lark_sqlpp limitation: its INFER grammar rule can't parse a
-        doubled-backtick escaped identifier (unlike its SELECT/FROM rule, which
-        can). Under the default read_only_mode=True, this means a
-        collection_name containing a backtick fails loudly via the write-guard
-        parse step rather than executing — fail-safe, not a security
-        regression, since real Couchbase collection names can't contain
-        backticks anyway."""
-        ctx, _, scope = _make_ctx(read_only_mode=True)
-        scope.query.return_value = iter([])
-        malicious_name = "x`; DELETE FROM `users"
-
-        with pytest.raises(Exception, match="terminal"):
-            get_schema_for_collection(ctx, "b", "s", malicious_name)
 
 
 class TestSafeIdent:
@@ -360,8 +373,7 @@ class TestGetQueriesNotSelective:
 
 # Collection-expression query forms — ANY / SOME / EVERY / WITHIN / EXISTS used
 # as bare paths or expressions rather than subqueries. These are all valid
-# read-only SQL++ SELECTs, so each one must parse, classify as non-modifying,
-# and pass the read-only write guard through to the cluster.
+# read-only SQL++ SELECTs, so each one must reach the cluster in read-only mode.
 COLLECTION_EXPR_QUERIES = [
     pytest.param(
         "SELECT h.name, h.city, h.country "
@@ -393,34 +405,15 @@ COLLECTION_EXPR_QUERIES = [
 ]
 
 
-class TestCollectionExpressionParsing:
-    """The parser must accept ANY/SOME/EVERY/WITHIN/EXISTS collection
-    expressions in their bare (non-subquery) forms and classify them as
-    read-only.
+class TestCollectionExpressionReadOnly:
+    """These SELECTs must reach the cluster untouched in read-only mode.
+
+    There is no client-side parse, so a statement form can no longer be blocked
+    for being outside a partial grammar: the server alone decides.
     """
 
     @pytest.mark.parametrize("query", COLLECTION_EXPR_QUERIES)
-    def test_parses_without_error(self, query: str) -> None:
-        """The grammar must accept the statement (no parse exception)."""
-        parse_sqlpp(query)
-
-    @pytest.mark.parametrize("query", COLLECTION_EXPR_QUERIES)
-    def test_classified_as_read_only(self, query: str) -> None:
-        """These SELECTs modify neither data nor structure."""
-        tree = parse_sqlpp(query)
-        assert modifies_data(tree) is False
-        assert modifies_structure(tree) is False
-
-
-class TestCollectionExpressionReadOnlyGuard:
-    """The read-only write guard must let these SELECTs through: the guard
-    parses each statement before running it, so a form it cannot parse would
-    block a legitimate read-only query from reaching the cluster.
-    """
-
-    @pytest.mark.parametrize("query", COLLECTION_EXPR_QUERIES)
-    def test_not_blocked_in_read_only_mode(self, query: str) -> None:
-        """In read-only mode the query must reach the cluster and return rows."""
+    def test_reaches_the_cluster_in_read_only_mode(self, query: str) -> None:
         ctx, _, scope = _make_ctx(read_only_mode=True)
         scope.query.return_value = iter([{"ok": 1}])
 
@@ -428,74 +421,7 @@ class TestCollectionExpressionReadOnlyGuard:
 
         assert result == [{"ok": 1}]
         scope.query.assert_called_once()
-
-
-class TestBlockedWriteKind:
-    """Deny-by-default classification behind the read-only write guard.
-
-    ``_blocked_write_kind`` returns None only for genuine reads (DQL/utility)
-    and a label for everything else, so the guard blocks by allow-list rather
-    than by enumerating forbidden statement classes.
-    """
-
-    @pytest.mark.parametrize(
-        "query",
-        [
-            "SELECT * FROM users LIMIT 1",
-            "INFER `users`",
-            "ADVISE SELECT * FROM users",
-        ],
-    )
-    def test_read_only_statements_return_none(self, query: str) -> None:
-        assert _blocked_write_kind(parse_sqlpp(query)) is None
-
-    @pytest.mark.parametrize(
-        ("query", "expected"),
-        [
-            ("UPDATE users SET age = 25", "data"),
-            ("DELETE FROM users WHERE id = 1", "data"),
-            ("CREATE INDEX idx ON users(name)", "structure"),
-            ("DROP INDEX users.idx", "structure"),
-            ("GRANT cluster_admin ON default TO attacker_user", "privilege"),
-            ("REVOKE query_select ON `travel-sample` FROM alice", "privilege"),
-        ],
-    )
-    def test_write_statements_are_labeled(self, query: str, expected: str) -> None:
-        assert _blocked_write_kind(parse_sqlpp(query)) == expected
-
-    @pytest.mark.parametrize(
-        "query",
-        [
-            "GRANT query_select ON `travel-sample` TO alice",
-            "REVOKE query_select ON `travel-sample` FROM alice",
-        ],
-    )
-    def test_dcl_slips_past_lark_but_guard_catches_it(self, query: str) -> None:
-        """The upstream lark-sqlpp gap the advisory reported: modifies_data and
-        modifies_structure both return False for GRANT/REVOKE. Our top-level-rule
-        classification must still flag them so the guard does not fall through.
-        """
-        tree = parse_sqlpp(query)
-        # Document the upstream gap (root cause lives in lark-sqlpp).
-        assert modifies_data(tree) is False
-        assert modifies_structure(tree) is False
-        # Our guard closes it regardless.
-        assert _blocked_write_kind(tree) == "privilege"
-
-
-def test_array_slice_projection_with_is_not_missing_parses() -> None:
-    """Array-slice projection (h.public_likes[0:2]) combined with an
-    IS NOT MISSING predicate must parse and classify as a read-only SELECT.
-    """
-    query = (
-        "SELECT h.name, h.public_likes[0:2] AS top_likes "
-        "FROM hotel AS h "
-        "WHERE h.public_likes IS NOT MISSING "
-        "LIMIT 5;"
-    )
-    tree = parse_sqlpp(query)
-    assert modifies_data(tree) is False
-    assert modifies_structure(tree) is False
+        assert scope.query.call_args.args[0] == query
 
 
 class TestGetSchemaForCollectionNumSampleValues:
