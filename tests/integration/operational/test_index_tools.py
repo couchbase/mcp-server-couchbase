@@ -12,17 +12,21 @@ Tests for:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import os
 import re
 import uuid
 
 import pytest
 from conftest import (
     create_mcp_session,
+    direct_cluster,
     extract_payload,
     get_test_collection,
     get_test_scope,
     require_test_bucket,
 )
+from couchbase.management.users import Role, User
 
 # REST-side keys we read in process_index_data_from_rest_api.
 _REQUIRED_REST_KEYS: frozenset[str] = frozenset(
@@ -549,6 +553,74 @@ async def test_get_index_advisor_recommendations_with_delete_query() -> None:
         assert "recommended_indexes" in payload or "message" in payload, (
             f"Unexpected advisor response shape: {payload}"
         )
+
+
+@pytest.mark.asyncio
+async def test_get_index_advisor_works_without_system_catalog_role() -> None:
+    """The advisor must work for a user without the Query System Catalog role.
+
+    Servers with the MB-76462 fix (7.6.15, 8.0.6, 8.5.1, 8.6.0) reject a bare
+    ``ADVISOR($param)`` with error 13014 unless the caller holds that role. The
+    tool binds the statement as ``ADVISOR([$param])``, which needs no extra role.
+
+    Runs the tool as a throwaway user holding only ``query_select`` on the test
+    bucket. On a server without the fix this passes either way; on a fixed
+    server it fails if the bare form is ever restored. The other advisor tests
+    skip on an advisor error, so this one fails on it instead.
+    """
+    if os.environ.get("CB_CLIENT_CERT_PATH"):
+        pytest.skip("Needs password auth to run the server as a restricted user")
+
+    bucket = require_test_bucket()
+    scope = get_test_scope()
+    collection = get_test_collection()
+
+    username = f"mcp_advisor_{uuid.uuid4().hex[:8]}"
+    password = f"Pw{uuid.uuid4().hex}!"
+
+    cluster = direct_cluster()
+    users = cluster.users()
+    try:
+        users.upsert_user(
+            User(
+                username=username,
+                display_name="MCP advisor integration test",
+                roles=[Role(name="query_select", bucket=bucket)],
+                password=password,
+            )
+        )
+    except Exception as exc:
+        pytest.skip(f"Cannot create a restricted test user: {exc}")
+
+    try:
+        # RBAC changes can take a moment to reach the query service.
+        payload = None
+        for _ in range(10):
+            async with create_mcp_session(
+                extra_env={"CB_USERNAME": username, "CB_PASSWORD": password}
+            ) as session:
+                response = await session.call_tool(
+                    "get_index_advisor_recommendations",
+                    arguments={
+                        "bucket_name": bucket,
+                        "scope_name": scope,
+                        "query": f"SELECT * FROM `{collection}` WHERE id > 100",
+                    },
+                )
+                payload = extract_payload(response)
+            if isinstance(payload, dict):
+                break
+            await asyncio.sleep(2)
+
+        assert isinstance(payload, dict), (
+            f"Advisor failed for a user without the system catalog role: {payload}"
+        )
+        assert "recommended_indexes" in payload or "message" in payload, (
+            f"Unexpected advisor response shape: {payload}"
+        )
+    finally:
+        with contextlib.suppress(Exception):
+            users.drop_user(username)
 
 
 @pytest.mark.asyncio

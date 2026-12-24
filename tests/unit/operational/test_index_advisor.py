@@ -41,7 +41,7 @@ def test_advisor_binds_user_query_as_named_parameter(user_query: str) -> None:
     mock_run.assert_called_once()
     args, kwargs = mock_run.call_args
 
-    # The statement passes the user query via an ADVISOR($placeholder) bind; the
+    # The statement passes the user query via an ADVISOR([$placeholder]) bind; the
     # raw user query is NOT interpolated into it. This is the core of the
     # injection hardening — kept placeholder-name-agnostic so renaming the bind
     # variable doesn't require touching this assertion.
@@ -54,7 +54,10 @@ def test_advisor_binds_user_query_as_named_parameter(user_query: str) -> None:
     assert len(named_parameters) == 1
     ((param_name, param_value),) = named_parameters.items()
     assert param_value == user_query
-    assert statement == f"SELECT ADVISOR(${param_name}) AS advisor_result"
+    # The bind is wrapped in an array so the call needs no Query System Catalog
+    # role on servers with the MB-76462 fix (a bare ADVISOR($param) fails there
+    # with error 13014).
+    assert statement == f"SELECT ADVISOR([${param_name}]) AS advisor_result"
 
     # The reserved SDK name 'query' collides with N1QLQuery's positional arg and
     # crashes against a live cluster — it must never be used as the bind name.
