@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from fastmcp.server.middleware import Middleware
 from opentelemetry.metrics import CallbackOptions, Meter, Observation
 
-from ...audit.identity import _current_token, _token_subject
+from ...audit.identity import subject_of_current_token
 
 if TYPE_CHECKING:
     from ...core.spec import ServerSpec
@@ -39,8 +39,7 @@ class CallerActiveMiddleware(Middleware):
         )
 
     async def on_call_tool(self, context, call_next):  # type: ignore[no-untyped-def]
-        token = _current_token()
-        caller = _token_subject(token) if token is not None else None
+        caller = subject_of_current_token()
         if caller is not None:
             # Only adds; _observe clears the set at each export.
             with self._lock:

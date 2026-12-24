@@ -156,6 +156,12 @@ def client_id_of_current_token() -> str | None:
     return client_id if isinstance(client_id, str) and client_id else None
 
 
+def subject_of_current_token() -> str | None:
+    """Return the caller's subject for this request, when there is one."""
+    token = _current_token()
+    return _token_subject(token) if token is not None else None
+
+
 def scopes_of_current_token() -> list[str] | None:
     """Return the scopes held by this request's token, when there is one."""
     token = _current_token()
@@ -191,5 +197,6 @@ __all__ = [
     "client_id_of_current_token",
     "resolve_real_userid",
     "scopes_of_current_token",
+    "subject_of_current_token",
     "warn_on_unauthenticated_http",
 ]

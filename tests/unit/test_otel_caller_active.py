@@ -43,7 +43,7 @@ def _value(reader):
 
 async def _call_as(mcp, subject):
     token = None if subject is None else SimpleNamespace(subject=subject)
-    with patch.object(caller_active, "_current_token", return_value=token):
+    with patch("cb_mcp.audit.identity._current_token", return_value=token):
         async with Client(mcp) as client:
             await client.call_tool("ping", {})
 
