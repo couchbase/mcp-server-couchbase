@@ -66,8 +66,12 @@ def get_index_advisor_recommendations(
     the statement (for example, a SQL++ syntax error).
     """
     try:
-        # Build the ADVISOR query using a named parameter.
-        advisor_query = "SELECT ADVISOR($advise_statement) AS advisor_result"
+        # Build the ADVISOR query using a named parameter. The parameter is
+        # wrapped in an array on purpose: a bare ADVISOR($param) needs the Query
+        # System Catalog role on servers with the MB-76462 fix (7.6.15, 8.0.6,
+        # 8.5.1, 8.6.0) and fails with error 13014 without it. The array form
+        # returns the same result and needs no extra role.
+        advisor_query = "SELECT ADVISOR([$advise_statement]) AS advisor_result"
 
         logger.info("Running Index Advisor for the provided query")
 
