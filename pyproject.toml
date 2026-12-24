@@ -30,6 +30,9 @@ dependencies = [
     # TODO(agent-memory): decide before release whether to keep the marker or
     # raise requires-python to >=3.12.
     "couchbase-agent-memory>=1.1.0,<2.0.0; python_version >= '3.12'",
+    # Only the OpenTelemetry API: the metric code records through it, and it does
+    # nothing until the SDK of the "observability" extra installs a provider.
+    "opentelemetry-api>=1.30.0,<2.0.0",
     "openai>=3.0.0,<4.0.0",
     # Imported directly by the --workers supervisor (src/mcp_server.py), so
     # declared rather than relied on through fastmcp/mcp. Lower bound matches
@@ -42,6 +45,8 @@ dependencies = [
     # no Windows wheels, hence the marker.
     "uvloop>=0.21.0,<1.0.0; sys_platform != 'win32' and sys_platform != 'cygwin' and platform_python_implementation != 'PyPy'",
     "httptools>=0.8.0,<1.0.0",
+    # Process CPU and memory metrics (src/cb_mcp/otel/metrics/process_*.py).
+    "psutil>=5.9.0,<8.0.0",
 ]
 
 [project.urls]
@@ -52,9 +57,18 @@ Issues = "https://github.com/couchbase/mcp-server-couchbase/issues"
 [project.scripts]
 couchbase-mcp-server = "mcp_server:main"
 
-# Development dependencies
 [project.optional-dependencies]
+# Metrics export over OTLP/HTTP (CB_MCP_OTEL_ENABLED). OTLP over HTTP rather than
+# the "opentelemetry-exporter-otlp" meta-package, which also pulls in grpcio. The
+# SDK pins a matching opentelemetry-api.
+observability = [
+    "opentelemetry-sdk>=1.30.0,<2.0.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.30.0,<2.0.0",
+]
+# Development dependencies
 dev = [
+    # The tests exercise the metrics export.
+    "couchbase-mcp-server[observability]",
     "ruff==0.17.6",
     "pre-commit==4.7.0",
     "pytest==9.2.0",

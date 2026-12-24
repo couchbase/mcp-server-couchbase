@@ -117,6 +117,10 @@ DEFAULT_LOG_SINKS = "stderr"
 # again — it shares that value by history, not by contract.
 FALLBACK_LOG_FILE = "mcp_server.log"
 
+# OpenTelemetry metrics are opt-in: nothing is exported unless an operator
+# turns them on with CB_MCP_OTEL_ENABLED.
+DEFAULT_OTEL_ENABLED = False
+
 # Audit Logging Configuration
 # Audit is a separate sink from the CB_MCP_LOG_* operational logs: it
 # guarantees a stable schema, completeness for non-filterable events, and is

@@ -39,6 +39,7 @@ from ...utils.constants import (
     DEFAULT_LOG_SINKS,
     DEFAULT_MAX_QUERY_RESULT_SIZE,
     DEFAULT_OAUTH_ALGORITHM,
+    DEFAULT_OTEL_ENABLED,
     DEFAULT_READ_ONLY_MODE,
     DEFAULT_TRANSPORT,
     DEFAULT_WORKERS,
@@ -565,6 +566,72 @@ cluster*, as distinct from oauth_options above, which is how MCP clients
 authenticate to this server. Composed only for servers whose credential
 profile sets ``cluster_jwt`` (today: operational), so other servers neither
 show these flags nor read the ``CB_MCP_CLUSTER_JWT_*`` variables."""
+
+
+otel_options = compose(
+    click.option(
+        "--otel-enabled",
+        "otel_enabled",
+        envvar="CB_MCP_OTEL_ENABLED",
+        type=bool,
+        default=DEFAULT_OTEL_ENABLED,
+        help="Export OpenTelemetry metrics over OTLP. Off by default. When true, "
+        "it also overrides OTEL_SDK_DISABLED, with a warning.",
+    ),
+    click.option(
+        "--otel-exporter-otlp-endpoint",
+        "otel_exporter_otlp_endpoint",
+        envvar="CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT",
+        default=None,
+        help="OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides "
+        "OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, "
+        "with a warning when they differ.",
+    ),
+    click.option(
+        "--otel-exporter-otlp-headers",
+        "otel_exporter_otlp_headers",
+        envvar="CB_MCP_OTEL_EXPORTER_OTLP_HEADERS",
+        default=None,
+        help="Extra headers for the OTLP export request, 'key1=value1,key2=value2' "
+        "(typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and "
+        "OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they "
+        "differ. Never logged.",
+    ),
+    click.option(
+        "--otel-service-name",
+        "otel_service_name",
+        envvar="CB_MCP_OTEL_SERVICE_NAME",
+        default=None,
+        help="The service.name reported with every metric. Overrides "
+        "OTEL_SERVICE_NAME, with a warning when they differ. Default: "
+        "couchbase-mcp-server.",
+    ),
+    click.option(
+        "--otel-metric-export-interval",
+        "otel_metric_export_interval",
+        envvar="CB_MCP_OTEL_METRIC_EXPORT_INTERVAL",
+        type=click.IntRange(min=1),
+        default=None,
+        help="Milliseconds between metric exports. Overrides "
+        "OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. "
+        "Default: 60000.",
+    ),
+    click.option(
+        "--otel-metric-export-timeout",
+        "otel_metric_export_timeout",
+        envvar="CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT",
+        type=click.IntRange(min=1),
+        default=None,
+        help="Milliseconds allowed for one metric export. Overrides "
+        "OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. "
+        "Default: 30000.",
+    ),
+)
+"""OpenTelemetry metrics configuration. Each ``CB_MCP_`` name is the standard
+OpenTelemetry variable with that prefix, except the on/off switch, which has no
+standard equivalent. Metrics are off by default, and every other option
+defaults to unset so that, left alone, the standard ``OTEL_*`` variables apply
+unchanged. See ``cb_mcp.otel.provider``."""
 
 
 audit_options = compose(

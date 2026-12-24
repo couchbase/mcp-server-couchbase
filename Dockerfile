@@ -27,7 +27,7 @@ COPY pyproject.toml README.md uv.lock ./
 
 COPY --from=wheel-builder /wheels/ /wheels/
 
-RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-install-project && \
+RUN UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-install-project --extra observability && \
     uv pip install --python /opt/venv/bin/python --no-deps /wheels/couchbase_mcp_server-*.whl
 
 # Runtime stage

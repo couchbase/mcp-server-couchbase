@@ -55,6 +55,7 @@ EXPECTED_LOGGER_NAMES = {
     "cb_mcp.audit.identity": "couchbase.mcp.audit.identity",
     "cb_mcp.audit.middleware": "couchbase.mcp.audit.middleware",
     "cb_mcp.audit.sink": "couchbase.mcp.audit.sink",
+    "cb_mcp.otel.provider": "couchbase.mcp.otel.provider",
     "cb_mcp.auth": "couchbase.mcp.auth",
     "cb_mcp.cluster_auth": "couchbase.mcp.cluster_auth",
     "cb_mcp.core.app": "couchbase.mcp.core.app",

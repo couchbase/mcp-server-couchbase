@@ -36,6 +36,7 @@ Full documentation: [docs.couchbase.com/mcp-server](https://docs.couchbase.com/m
   - [OAuth 2.1 Authorization](#oauth-21-authorization)
   - [Logging](#logging)
   - [Auditing](#auditing)
+  - [Metrics (OpenTelemetry)](#metrics-opentelemetry)
 - [Client Setup](#client-setup)
 - [Docker](#docker)
 - [Troubleshooting](#troubleshooting)
@@ -255,7 +256,7 @@ Write tools (marked ✏️) are **not loaded** while [read-only mode](#read-only
 
 | Tool | Description |
 | --- | --- |
-| `get_server_configuration_status` | Server status and configuration without connecting to the cluster: read-only mode, disabled/confirmation-required tools, OAuth, logging and audit counters |
+| `get_server_configuration_status` | Server status and configuration without connecting to the cluster: read-only mode, disabled/confirmation-required tools, OAuth, [metrics](#metrics-opentelemetry) settings, logging and audit counters |
 | `test_cluster_connection` | Check the cluster credentials by connecting to the cluster |
 | `get_cluster_health_and_services` | Cluster health and running services, optionally filtered via `service_types` |
 | `get_client_connectivity_report` | The SDK's cached connection diagnostics, without active network probing |
@@ -452,6 +453,12 @@ The [Operational Insights server](#operational-insights-server) accepts the same
 | `CB_MCP_AUDIT_LOG_RETENTION_MAX_BACKUPS` | `--audit-log-retention-max-backups` | Rotated backups retained **per audit file**, excluding the live file. Backups are gzipped. `0` keeps none. This bounds one file, not the directory — see [Auditing](#auditing) | `10` |
 | `CB_MCP_AUDIT_LOG_TOOL_ARGS` | `--audit-log-tool-args` | Record tool argument values in the audit log. **Off by default** — there is no redaction in this release, so enabling it writes arguments verbatim, including full document bodies | `false` |
 | `CB_MCP_AUDIT_LOG_DISABLED_EVENTS` | `--audit-log-disabled-events` | Audit events to suppress: comma-separated numeric event ids (e.g. `61490,61492`), or a file with one id per line. Only filterable events can be suppressed | None |
+| `CB_MCP_OTEL_ENABLED` | `--otel-enabled` | Export OpenTelemetry metrics over OTLP (see [Metrics](#metrics-opentelemetry)). Overrides `OTEL_SDK_DISABLED` | `false` |
+| `CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT` | `--otel-exporter-otlp-endpoint` | Collector base URL; `/v1/metrics` is appended. Overrides `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` |
+| `CB_MCP_OTEL_EXPORTER_OTLP_HEADERS` | `--otel-exporter-otlp-headers` | Export request headers, `key1=value1,key2=value2` (typically an API key). Overrides `OTEL_EXPORTER_OTLP_HEADERS`. Never logged | None |
+| `CB_MCP_OTEL_SERVICE_NAME` | `--otel-service-name` | The `service.name` of the exported metrics. Overrides `OTEL_SERVICE_NAME` | `couchbase-mcp-server` |
+| `CB_MCP_OTEL_METRIC_EXPORT_INTERVAL` | `--otel-metric-export-interval` | Milliseconds between exports. Overrides `OTEL_METRIC_EXPORT_INTERVAL` | `60000` |
+| `CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT` | `--otel-metric-export-timeout` | Milliseconds allowed for one export. Overrides `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` |
 | `CB_MCP_EMBEDDING_MODEL_PROVIDER` | `--embedding-model-provider` | Embedding provider for `run_vector_query` / `run_vector_search`: one of `capella`, `openai`, `cohere`, `voyage`, `bedrock`. Unset disables both tools' embedding step until configured — see [Embedding Provider Configuration](#embedding-providers) | None |
 | `CB_MCP_EMBEDDING_MODEL` | `--embedding-model` | Model name/ID for the configured embedding provider | None |
 | `CB_MCP_EMBEDDING_MODEL_API_KEY` | `--embedding-model-api-key` | API key for the configured provider. Not used by `bedrock` (uses the AWS credential chain / `CB_MCP_EMBEDDING_MODEL_AWS_*` instead) | None |
@@ -848,6 +855,63 @@ Records are JSON Lines using the same field vocabulary as Couchbase Server and S
 - **Tool arguments** — recorded only with `CB_MCP_AUDIT_LOG_TOOL_ARGS=true`, which warns at startup. There is no redaction in this release, so arguments, including full document bodies, are written verbatim.
 
 </details>
+
+### Metrics (OpenTelemetry)
+
+The server can export metrics over [OpenTelemetry](https://opentelemetry.io/) (OTLP over HTTP). It is **off by default**, and every server (operational, Operational Insights, Agent Memory) supports it.
+
+The exporter is an optional install, so a normal install stays light. Add the `observability` extra to get it:
+
+```bash
+uvx --from "couchbase-mcp-server[observability]" couchbase-mcp-server operational   # uvx
+pip install "couchbase-mcp-server[observability]"                                    # pip
+uv tool install "couchbase-mcp-server[observability]"                                # uv tool
+```
+
+In an MCP client configuration, use `"args": ["--from", "couchbase-mcp-server[observability]", "couchbase-mcp-server", "operational"]`. The Docker image already includes it. Without the extra, the server runs normally; if `CB_MCP_OTEL_ENABLED` is true it logs an error telling you to install the extra and exports nothing.
+
+```bash
+CB_MCP_OTEL_ENABLED=true \
+CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 \
+CB_MCP_OTEL_SERVICE_NAME=my-mcp-server \
+couchbase-mcp-server --transport http
+```
+
+Metrics start only when `CB_MCP_OTEL_ENABLED` is true. The standard `OTEL_METRICS_EXPORTER` is not read.
+
+Each `CB_MCP_OTEL_*` setting is the standard OpenTelemetry variable with `CB_MCP_` in front (the on/off switch is the one exception). They are listed in the [All Options table](#all-options). When one is set it overrides the standard variable, and a warning is logged if the standard variable is set too. `CB_MCP_OTEL_ENABLED=true` also overrides `OTEL_SDK_DISABLED=true`. Everything else is configured with the standard variables, which the SDK reads itself.
+
+The standard [environment variables](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/) that apply:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`) | `http://localhost:4318` | Collector address. `/v1/metrics` is appended to the generic one |
+| `OTEL_EXPORTER_OTLP_HEADERS` (or `..._METRICS_HEADERS`) | none | Extra request headers, `key1=value1,key2=value2`. Typically an API key |
+| `OTEL_EXPORTER_OTLP_COMPRESSION` | none | `gzip` or `none` |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | `10` (seconds) | Timeout for one export, including retries |
+| `OTEL_EXPORTER_OTLP_CERTIFICATE`, `..._CLIENT_CERTIFICATE`, `..._CLIENT_KEY` | none | TLS: server CA, and a client certificate and key for mTLS |
+| `OTEL_METRIC_EXPORT_INTERVAL` | `60000` (ms) | Time between exports |
+| `OTEL_METRIC_EXPORT_TIMEOUT` | `30000` (ms) | Maximum time to export one batch |
+| `OTEL_SERVICE_NAME` | `couchbase-mcp-server` | The `service.name` resource attribute |
+| `OTEL_RESOURCE_ATTRIBUTES` | none | Extra resource attributes, `key1=value1,key2=value2` |
+| `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `cumulative` | `cumulative`, `delta` or `lowmemory` (a Python SDK variable, not in the specification) |
+| `OTEL_SDK_DISABLED` | `false` | `true` turns every metric into a no-op, unless `CB_MCP_OTEL_ENABLED=true` |
+
+Not used: sampling variables (`OTEL_TRACES_SAMPLER*`) apply to traces only. Metrics are exported over OTLP/HTTP only, so `OTEL_EXPORTER_OTLP_PROTOCOL` has no effect.
+
+Every metric carries these resource attributes: `service.name`, `service.version`, `mcp.server.id` (which server this is) and `service.instance.id` (a fresh id per process, so the processes of a `--workers` deployment stay separate). All metrics are per process.
+
+| Metric | Type | Unit | Description |
+| --- | --- | --- | --- |
+| `couchbase.mcp.tool.call.duration` | Histogram | seconds (`s`) | Time taken by a tool call, from the server receiving it to the result or error, including any wait for a worker thread. Labels: `tool_name`, `status` (`error` when the call raised or returned `{"status": "error"}` or `{"success": false}`, else `success`), `category` (the tool's category, such as `document-kv`). The histogram's count gives the number of calls, split by `status` |
+| `couchbase.mcp.tool.call.active` | UpDownCounter | calls (`{call}`) | Tool calls running right now in this process, including calls waiting for a worker thread. No labels, so it says how busy the process is, not which tools are running |
+| `process.cpu.utilization` | Gauge | percent of one core (`%`) | CPU used by this process (all its threads), as a percentage of one core, averaged since the previous export. 100 means one core is saturated; above 100 means it is using more than one core. Not whole-machine CPU. |
+| `process.memory.usage` | Gauge | bytes (`By`) | Physical memory held by this process (resident set size), in bytes. A steady climb over time points to a leak. Not whole-machine memory |
+| `couchbase.mcp.thread_pool.thread.active` | Gauge | threads (`{thread}`) | Worker threads busy running tool calls right now in this process. Compare it with the thread pool limit (`--thread-pool-size`, default 40) to see whether the process is near it. Calls waiting for a free thread are not counted, and neither are async tools |
+| `couchbase.mcp.caller.active` | Gauge | callers (`{caller}`) | Distinct OAuth callers active in the last export interval (`CB_MCP_OTEL_METRIC_EXPORT_INTERVAL`) on this process. A caller is active if it made at least one tool call between the previous export and this one. Needs OAuth: without it nothing is reported. Callers that only listed tools are not counted. It is per process, so on a `--workers` server the same user is counted once in each worker: read it per worker (`service.instance.id`), never add the workers together |
+| `couchbase.mcp.data_source.connection.setup.duration` | Histogram | seconds (`s`) | Time taken to open a Couchbase connection: the whole `get_cluster` call that opens it, so with JWT authentication it includes the token request or exchange. Normally that is the server's one shared connection, opened on the first tool call, so one sample per process. With OAuth and per-user cluster tokens (token exchange) it is one connection per user, so each user's first call adds a sample. Calls that find an open connection (including a token renewal) and setups that fail are not recorded. No labels |
+
+The code in backticks in the Unit column is the unit string sent with the metric, in [UCUM](https://ucum.org/) notation (`MiBy` is mebibytes, 2^20 bytes). Your backend may show it as the word instead, for example `s` as seconds.
 
 ## Client Setup
 

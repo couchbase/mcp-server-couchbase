@@ -20,6 +20,7 @@ from typing import Any
 from fastmcp import FastMCP
 from fastmcp.server.auth import AuthProvider
 from fastmcp.tools import FunctionTool
+from opentelemetry import metrics
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -34,6 +35,7 @@ from ..audit import (
     warn_on_unauthenticated_http,
 )
 from ..audit.record import OUTCOME_ERROR, OUTCOME_SUCCESS
+from ..otel import METRICS, start_metrics, stop_metrics
 from ..utils.cluster_auth_retry import wrap_with_cluster_auth_retry
 from ..utils.constants import (
     HEALTH_CHECK_PATH,
@@ -43,7 +45,7 @@ from ..utils.constants import (
     STREAMABLE_HTTP_TRANSPORT,
 )
 from ..utils.context import AppContext
-from ..utils.environment import log_environment_info
+from ..utils.environment import log_environment_info, otel_report
 from ..utils.telemetry import send_install_ping, wrap_with_telemetry
 from ..version import server_version
 from .contracts import ProviderLifecycle
@@ -114,6 +116,10 @@ def _start_audit(
         # permanent, and claiming a file sink that failed to open would tell an
         # auditor records were on disk when none were.
         audit_config=audit.config.as_dict(),
+        # Metrics export sends tool names, timings and error rates to an
+        # endpoint the operator chose, so whether it is on and where it points
+        # is part of what was in force. Never the headers.
+        otel_config=otel_report(settings),
     )
     return audit.config
 
@@ -228,6 +234,9 @@ def build_app(
         log_environment_info(transport, run_settings, spec)
         if send_startup_ping:
             send_install_ping(transport, server_id=spec.id)
+        # Started here, in the lifespan, so each ``--workers`` process gets its
+        # own provider and the supervisor gets none. Shut down in ``finally``.
+        metrics_provider = start_metrics(spec.id, settings)
         # Built inside the try, not before it: ``provider_factory`` opens a
         # connection and can fail, and auditing has already started by this
         # point — with a sink open, a writer thread running and the
@@ -259,6 +268,10 @@ def build_app(
         finally:
             if app_context is not None and app_context.cluster_provider:
                 app_context.cluster_provider.close()
+            # Flushes the last export. After the provider closes, so metrics
+            # recorded while shutting down are still sent.
+            if metrics_provider is not None:
+                stop_metrics(metrics_provider)
             # Recorded before the sink closes so the stop record is the last
             # line written. A process killed outright leaves no stop record;
             # its absence means "not a clean shutdown", not "tampered with".
@@ -287,6 +300,14 @@ def build_app(
         version=server_version(),
         lifespan=app_lifespan,
         auth=auth,
+        # Outermost, so a duration is what the client waits, audit included.
+        # Left out when metrics are off, so a disabled server does no per-call
+        # work and the caller middleware never collects identities nothing reads.
+        middleware=[
+            metric.register(metric, metrics.get_meter("cb_mcp"), spec)
+            for metric in METRICS
+            if metric.location == "middleware" and settings.get("otel_enabled")
+        ],
     )
     _add_health_check(mcp, spec)
 

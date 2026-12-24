@@ -78,7 +78,7 @@ def _build_unstarted_app(spec, audit_config, tmp_path):
         )
 
 
-def _run_lifespan(spec, audit_config, tmp_path):
+def _run_lifespan(spec, audit_config, tmp_path, extra_settings=None):
     """Build the app for ``spec`` and take its lifespan through a clean cycle."""
     captured: dict = {}
     added: list = []
@@ -98,6 +98,7 @@ def _run_lifespan(spec, audit_config, tmp_path):
                 "oauth_enabled": False,
                 "disabled_tools": {"drop_index"},
                 "confirmation_required_tools": set(),
+                **(extra_settings or {}),
             },
             provider_factory=MagicMock,
             read_only_mode=True,
@@ -158,6 +159,38 @@ def test_startup_records_report_the_enforced_surface(tmp_path):
     assert config_record["disabled_tools"] == ["drop_index"]
     assert config_record["registered_tools"]
     assert config_record["audit_config"]["enabled"] is True
+
+
+def test_the_configuration_record_states_the_metrics_settings(tmp_path):
+    """Metrics export sends data to an operator-chosen endpoint, so it is recorded."""
+    spec = next(s for s in ALL_SPECS if s.audit_package is not None)
+    # Only the record is under test, not the exporter, so nothing is started.
+    with patch("cb_mcp.core.app.start_metrics", return_value=None):
+        _run_lifespan(
+            spec,
+            _audit_config(tmp_path),
+            tmp_path,
+            extra_settings={
+                "otel_enabled": True,
+                "otel_exporter_otlp_endpoint": "http://collector:4318",
+                "otel_exporter_otlp_headers": "authorization=Bearer s3cr3t",
+            },
+        )
+
+    raw = (
+        (tmp_path / "audit.log").read_text()
+        if (tmp_path / "audit.log").exists()
+        else ""
+    )
+    config_record = next(
+        r for r in _records(tmp_path) if r["name"] == "server configuration"
+    )
+    otel = config_record["otel_config"]
+    assert otel["otel_enabled"] is True
+    assert otel["otel_exporter_otlp_endpoint"] == "http://collector:4318"
+    assert otel["otel_exporter_otlp_headers_configured"] is True
+    assert "s3cr3t" not in raw
+    assert "s3cr3t" not in str(config_record)
 
 
 def test_a_clean_shutdown_is_recorded_as_success(tmp_path):

@@ -55,6 +55,7 @@ from ..core.cli.options import (
     embedding_options,
     logging_options,
     oauth_options,
+    otel_options,
     read_only_option,
     tool_gating_options,
     transport_options,
@@ -395,6 +396,44 @@ class EmbeddingParams:
         }
 
 
+@dataclass(frozen=True)
+class OtelParams:
+    """The ``CB_MCP_OTEL_*`` flags, resolved. Metrics are off unless ``enabled``;
+    every other field is ``None`` when the operator did not set it, so the
+    standard ``OTEL_*`` variables apply; see
+    ``cb_mcp.otel.provider`` for the precedence rules.
+    """
+
+    enabled: bool
+    endpoint: str | None
+    headers: str | None
+    service_name: str | None
+    export_interval: int | None
+    export_timeout: int | None
+
+    @classmethod
+    def from_click(cls, params: Mapping[str, Any]) -> "OtelParams":
+        return cls(
+            enabled=params["otel_enabled"],
+            endpoint=params["otel_exporter_otlp_endpoint"],
+            headers=params["otel_exporter_otlp_headers"],
+            service_name=params["otel_service_name"],
+            export_interval=params["otel_metric_export_interval"],
+            export_timeout=params["otel_metric_export_timeout"],
+        )
+
+    def as_settings(self) -> dict[str, Any]:
+        """The OpenTelemetry slice of ``settings``."""
+        return {
+            "otel_enabled": self.enabled,
+            "otel_exporter_otlp_endpoint": self.endpoint,
+            "otel_exporter_otlp_headers": self.headers,
+            "otel_service_name": self.service_name,
+            "otel_metric_export_interval": self.export_interval,
+            "otel_metric_export_timeout": self.export_timeout,
+        }
+
+
 #: Levels that have their own rotating file and therefore their own optional
 #: size/retention override. Ordered as they appear in ``--help``.
 _OVERRIDABLE_LEVELS = ("ERROR", "WARNING", "INFO", "DEBUG")
@@ -503,6 +542,7 @@ class CliParams:
     #: (``CredentialProfile.cluster_jwt``): it has no such flags.
     cluster_jwt: ClusterJwtParams | None
     embedding: EmbeddingParams
+    otel: OtelParams
     #: Raw audit flags, resolved lazily by :attr:`audit`.
     audit_params: Mapping[str, Any] = field(default_factory=dict, repr=False)
     #: One-slot cache for :attr:`audit`. A list because this dataclass is
@@ -559,6 +599,7 @@ class CliParams:
                 ClusterJwtParams.from_click(params) if credentials.cluster_jwt else None
             ),
             embedding=EmbeddingParams.from_click(params),
+            otel=OtelParams.from_click(params),
             # Carried raw, not resolved: see :attr:`audit` for why resolution
             # must happen after logging is configured. Narrowed to the audit
             # flags rather than the whole mapping, which would keep the cluster
@@ -728,6 +769,7 @@ def build_settings(
                 else {}
             ),
             **cli.embedding.as_settings(),
+            **cli.otel.as_settings(),
             "disabled_tools": gated.disabled,
             "confirmation_required_tools": gated.confirmation_required,
             "operational_insights_query_result_max_size": cli.gating.max_query_result_size,
@@ -779,6 +821,7 @@ def server_options(
         *((cluster_jwt_options,) if credentials.cluster_jwt else ()),
         audit_options,
         embedding_options,
+        otel_options,
     )
 
 
