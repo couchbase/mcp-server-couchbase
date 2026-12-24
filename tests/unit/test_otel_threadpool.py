@@ -1,4 +1,4 @@
-"""Tests for mcp.threadpool.active (cb_mcp.otel.metrics.threadpool)."""
+"""Tests for couchbase.mcp.thread_pool.thread.active (cb_mcp.otel.metrics.threadpool)."""
 
 import threading
 from functools import partial

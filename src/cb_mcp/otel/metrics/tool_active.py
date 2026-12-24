@@ -1,4 +1,4 @@
-"""``mcp.tool.active``: how many tool calls are running right now.
+"""``couchbase.mcp.tool.call.active``: how many tool calls are running right now.
 
 Counted in a middleware, so a call waiting for a worker thread counts as running,
 which is how load looks to a client.
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 class ToolActiveMiddleware(Middleware):
-    """Keeps ``mcp.tool.active`` equal to the number of calls in flight."""
+    """Keeps ``couchbase.mcp.tool.call.active`` equal to the number of calls in flight."""
 
     def __init__(self, spec: "MetricSpec", meter: Meter) -> None:
         self._active = meter.create_up_down_counter(

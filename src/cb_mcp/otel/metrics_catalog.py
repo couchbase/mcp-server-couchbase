@@ -56,7 +56,7 @@ class MetricSpec:
 
 
 TOOL_DURATION = MetricSpec(
-    name="mcp.tool.duration",
+    name="couchbase.mcp.tool.call.duration",
     kind="histogram",
     unit="s",
     description="Time taken by a tool call, in seconds.",
@@ -71,7 +71,7 @@ TOOL_DURATION = MetricSpec(
 )
 
 TOOL_ACTIVE = MetricSpec(
-    name="mcp.tool.active",
+    name="couchbase.mcp.tool.call.active",
     kind="up_down_counter",
     unit="{call}",
     description="Tool calls running right now in this process.",
@@ -85,7 +85,7 @@ TOOL_ACTIVE = MetricSpec(
 )
 
 PROCESS_CPU_UTILIZATION = MetricSpec(
-    name="mcp.process.cpu.percent",
+    name="process.cpu.utilization",
     kind="observable_gauge",
     unit="%",
     description=(
@@ -120,7 +120,7 @@ PROCESS_MEMORY_USAGE = MetricSpec(
 )
 
 THREADPOOL_ACTIVE = MetricSpec(
-    name="mcp.threadpool.active",
+    name="couchbase.mcp.thread_pool.thread.active",
     kind="observable_gauge",
     unit="{thread}",
     description=(
@@ -138,7 +138,7 @@ THREADPOOL_ACTIVE = MetricSpec(
 )
 
 CALLER_ACTIVE = MetricSpec(
-    name="mcp.caller.active",
+    name="couchbase.mcp.caller.active",
     kind="observable_gauge",
     unit="{caller}",
     description=(
@@ -159,7 +159,7 @@ CALLER_ACTIVE = MetricSpec(
 )
 
 CONNECTION_SETUP_DURATION = MetricSpec(
-    name="mcp.connection.setup.duration",
+    name="couchbase.mcp.data_source.connection.setup.duration",
     kind="histogram",
     unit="s",
     description=(

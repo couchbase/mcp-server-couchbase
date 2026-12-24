@@ -1,4 +1,4 @@
-"""``mcp.connection.setup.duration``: how long opening a connection takes.
+"""``couchbase.mcp.data_source.connection.setup.duration``: how long opening a connection takes.
 
 Recorded by each cluster provider, in the ``get_cluster`` call that opens a
 connection, and it times that whole call: waiting for the provider's lock, the

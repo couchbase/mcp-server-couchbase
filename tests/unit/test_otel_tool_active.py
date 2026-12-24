@@ -1,4 +1,4 @@
-"""Tests for mcp.tool.active (cb_mcp.otel.metrics.tool_active)."""
+"""Tests for couchbase.mcp.tool.call.active (cb_mcp.otel.metrics.tool_active)."""
 
 import asyncio
 
@@ -52,7 +52,9 @@ async def _wait_for(reader, value):
         if _value(reader) == value:
             return
         await asyncio.sleep(0.01)
-    raise AssertionError(f"mcp.tool.active never reached {value}: {_value(reader)}")
+    raise AssertionError(
+        f"couchbase.mcp.tool.call.active never reached {value}: {_value(reader)}"
+    )
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,4 @@
-"""Tests for mcp.caller.active (cb_mcp.otel.metrics.caller_active)."""
+"""Tests for couchbase.mcp.caller.active (cb_mcp.otel.metrics.caller_active)."""
 
 from types import SimpleNamespace
 from unittest.mock import patch

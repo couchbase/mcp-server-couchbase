@@ -1,4 +1,4 @@
-"""Tests for mcp.connection.setup.duration, recorded by each cluster provider."""
+"""Tests for couchbase.mcp.data_source.connection.setup.duration, recorded by each cluster provider."""
 
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -14,7 +14,7 @@ from providers.operational_jwt import (
     TokenExchangeOperationalClusterProvider,
 )
 
-NAME = "mcp.connection.setup.duration"
+NAME = "couchbase.mcp.data_source.connection.setup.duration"
 STATIC_CONNECT = "providers.operational.connect_to_couchbase_cluster"
 INSIGHTS_CONNECT = (
     "providers.operational_insights.connect_to_operational_insights_cluster"

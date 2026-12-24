@@ -1,4 +1,4 @@
-"""Tests for mcp.process.cpu.percent (cb_mcp.otel.metrics.process_cpu)."""
+"""Tests for process.cpu.utilization (cb_mcp.otel.metrics.process_cpu)."""
 
 import threading
 import time

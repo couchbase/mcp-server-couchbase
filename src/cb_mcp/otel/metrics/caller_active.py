@@ -1,4 +1,4 @@
-"""``mcp.caller.active``: distinct OAuth callers seen in the last export interval.
+"""``couchbase.mcp.caller.active``: distinct OAuth callers seen in the last export interval.
 
 Needs OAuth: without it no call carries an identity, so nothing is counted and
 nothing is reported. Counts callers that made a tool call, not ones that only

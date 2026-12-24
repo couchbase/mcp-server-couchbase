@@ -1,4 +1,4 @@
-"""``mcp.threadpool.active``: worker threads busy with tool calls.
+"""``couchbase.mcp.thread_pool.thread.active``: worker threads busy with tool calls.
 
 An observable gauge, read by the exporter when it collects. Synchronous tools run
 through ``anyio.to_thread.run_sync``, whose default limiter caps how many run at

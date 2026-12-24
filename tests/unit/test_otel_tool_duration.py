@@ -1,4 +1,4 @@
-"""Tests for mcp.tool.duration (cb_mcp.otel.metrics.tool_duration)."""
+"""Tests for couchbase.mcp.tool.call.duration (cb_mcp.otel.metrics.tool_duration)."""
 
 import asyncio
 from types import SimpleNamespace

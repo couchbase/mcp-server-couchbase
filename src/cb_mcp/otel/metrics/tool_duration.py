@@ -1,4 +1,4 @@
-"""``mcp.tool.duration``: how long each tool call takes.
+"""``couchbase.mcp.tool.call.duration``: how long each tool call takes.
 
 The middleware runs on the event loop before a sync tool is handed to a worker
 thread, so what it measures includes the wait for a thread slot, which is what
@@ -43,7 +43,7 @@ TOOL_DURATION_BUCKETS = (
 
 
 class ToolDurationMiddleware(Middleware):
-    """Records ``mcp.tool.duration`` for every tool call."""
+    """Records ``couchbase.mcp.tool.call.duration`` for every tool call."""
 
     def __init__(self, spec: "MetricSpec", meter: Meter, server: "ServerSpec") -> None:
         # Every tool is in exactly one category.
