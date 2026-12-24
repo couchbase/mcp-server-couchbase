@@ -16,9 +16,10 @@ Coverage map:
 - confirmation decline records a refusal and raises ConfirmationDeclinedError
 - confirmation skip records the skipped disposition
 - confirmation accept records the accepted disposition
-- read-only SQL++ block records a refusal and raises ReadOnlyWriteBlockedError
-- SQL++ statement class is recorded for audit when auditing is active
-- SQL++ classification is not computed when auditing is off (no added cost)
+- the server's read-only rejection of SQL++ records a refusal and raises
+  ReadOnlyWriteBlockedError (or StatementScopeDeniedError for a token without
+  the write scope)
+- an unreachable cluster is a connection error, not a refusal
 - identity resolution across the three domains
 - the local identity comes from the kernel, not the caller's environment
 """
@@ -220,12 +221,29 @@ async def test_accepted_confirmation_is_recorded():
 
 
 # ---------------------------------------------------------------------------
-# SQL++ read-only guard and statement classification
+# SQL++ read-only enforcement (server-side ``readonly`` option)
 # ---------------------------------------------------------------------------
 
 
-def _query_ctx(*, read_only_mode: bool):
-    scope = SimpleNamespace(query=lambda *a, **k: iter(()))
+def _readonly_violation() -> Exception:
+    """The SDK error the Query Service raises for a write sent with ``readonly``."""
+    error = Exception("streaming operation failed")
+    error.error_context = SimpleNamespace(  # type: ignore[attr-defined]
+        first_error_code=1000,
+        first_error_message=(
+            "The server or request is read-only and cannot accept this write statement."
+        ),
+    )
+    return error
+
+
+def _query_ctx(*, read_only_mode: bool, query_error: Exception | None = None):
+    def query(*_args, **_kwargs):
+        if query_error is not None:
+            raise query_error
+        return iter(())
+
+    scope = SimpleNamespace(query=query)
     bucket = SimpleNamespace(scope=lambda _name: scope)
     cluster = SimpleNamespace(bucket=lambda _name: bucket)
     ctx = SimpleNamespace(
@@ -240,7 +258,7 @@ def _query_ctx(*, read_only_mode: bool):
 
 
 def test_read_only_block_records_a_refusal_and_raises_a_value_error():
-    ctx = _query_ctx(read_only_mode=True)
+    ctx = _query_ctx(read_only_mode=True, query_error=_readonly_violation())
     token = audit_state.install()
     try:
         # Still a ValueError, so pre-existing callers are unaffected.
@@ -250,97 +268,60 @@ def test_read_only_block_records_a_refusal_and_raises_a_value_error():
         assert refusal["event_id"] == 57488
         assert refusal["outcome"] == "blocked"
         assert refusal["reason"] == "read_only_mode"
-        assert refusal["statement_kind"] == "data"
+        # The server does not say what kind of write it refused.
+        assert "statement_kind" not in refusal
     finally:
         audit_state.reset(token)
 
 
-def test_writes_allowed_calls_are_not_parsed_at_all():
-    """`query` is one event, so nothing needs the statement inspected.
-
-    The parse exists for the write guard. With writes allowed the guard does
-    not run, so a SQL++ call must reach the cluster without paying for a parse
-    -- the whole of DA-2340.
-    """
-    for statement in (
-        "SELECT * FROM users",
-        "UPDATE users SET age = 25",
-        "WITH t AS (SELECT 1) SELECT * FROM t",
-    ):
-        ctx = _query_ctx(read_only_mode=False)
-        token = audit_state.install()
-        try:
-            with patch("cb_mcp.tools.operational.query.parse_sqlpp") as parse:
-                run_sql_plus_plus_query(ctx, "b", "s", statement)
-            parse.assert_not_called()
-        finally:
-            audit_state.reset(token)
-
-
-def test_explain_is_not_parsed_even_when_writes_are_blocked():
-    """EXPLAIN plans a statement without executing it, so the guard skips it."""
-    ctx = _query_ctx(read_only_mode=True)
+def test_a_server_error_other_than_the_readonly_rejection_is_not_a_refusal():
+    """Only error 1000 means "refused as a write"; anything else is a failure."""
+    error = Exception("dump")
+    error.error_context = SimpleNamespace(  # type: ignore[attr-defined]
+        first_error_code=3000, first_error_message="syntax error"
+    )
+    ctx = _query_ctx(read_only_mode=True, query_error=error)
     token = audit_state.install()
     try:
-        with patch("cb_mcp.tools.operational.query.parse_sqlpp") as parse:
-            run_sql_plus_plus_query(ctx, "b", "s", "EXPLAIN SELECT * FROM users")
-        parse.assert_not_called()
+        with pytest.raises(RuntimeError, match="3000: syntax error"):
+            run_sql_plus_plus_query(ctx, "b", "s", "SELEC 1")
+        assert audit_state.get_refusal() is None
     finally:
         audit_state.reset(token)
 
 
-def test_unparseable_statement_runs_when_writes_are_allowed():
-    """lark_sqlpp is a partial grammar, and nothing consults it here.
+def test_the_readonly_rejection_is_not_a_refusal_when_writes_are_allowed():
+    """Error 1000 only counts when this server asked for ``readonly``."""
+    ctx = _query_ctx(read_only_mode=False, query_error=_readonly_violation())
+    token = audit_state.install()
+    try:
+        with pytest.raises(RuntimeError, match="1000"):
+            run_sql_plus_plus_query(ctx, "b", "s", "UPDATE users SET age = 25")
+        assert audit_state.get_refusal() is None
+    finally:
+        audit_state.reset(token)
 
-    Valid statements it cannot parse -- MERGE, newer syntax -- used to be
-    parsed anyway for the audit class, so enabling auditing could turn a
-    working call into a failure. With writes allowed there is now no parse at
-    all, so the statement goes straight to the cluster.
-    """
+
+def test_statements_run_without_any_client_side_parsing_when_writes_are_allowed():
+    """Statements a client-side grammar could not parse (MERGE, newer syntax)
+    go straight to the cluster."""
     ctx = _query_ctx(read_only_mode=False)
     token = audit_state.install()
     try:
-        with patch(
-            "cb_mcp.tools.operational.query.parse_sqlpp",
-            side_effect=Exception("unparseable by the partial grammar"),
-        ) as parse:
-            result = run_sql_plus_plus_query(
-                ctx, "b", "s", "MERGE INTO a USING b ON a.id = b.id"
-            )
-        parse.assert_not_called()
+        result = run_sql_plus_plus_query(
+            ctx, "b", "s", "MERGE INTO a USING b ON a.id = b.id"
+        )
         assert result == []
     finally:
         audit_state.reset(token)
 
 
-def test_unparseable_statement_still_fails_safe_when_writes_are_blocked():
-    """The security write guard must keep failing closed on an unparseable
-    statement: without a definitive read/write verdict it cannot prove the
-    statement is a read, so it must refuse rather than execute. This is the
-    pre-audit behaviour and must be preserved exactly."""
-    ctx = _query_ctx(read_only_mode=True)
-    token = audit_state.install()
-    try:
-        with (
-            patch(
-                "cb_mcp.tools.operational.query.parse_sqlpp",
-                side_effect=Exception("unparseable by the partial grammar"),
-            ),
-            pytest.raises(Exception, match="unparseable"),
-        ):
-            run_sql_plus_plus_query(
-                ctx, "b", "s", "MERGE INTO a USING b ON a.id = b.id"
-            )
-    finally:
-        audit_state.reset(token)
+def test_an_unreachable_cluster_is_a_connection_error_not_a_refusal():
+    """The server makes the read/write decision, so the cluster must be reached.
 
-
-def test_the_write_guard_refuses_before_the_cluster_is_touched():
-    """The guard is a policy decision and must answer before any connection.
-
-    Connecting first meant an unreachable cluster raised before the statement
-    was inspected, so a refused DML surfaced as a connection error rather than
-    as a guardrail refusal -- the wrong event, and a filterable one.
+    A refused write used to be answered before any connection; now an
+    unreachable cluster surfaces as the connection failure it is, and no refusal
+    is recorded for a statement the server never judged.
     """
 
     def unreachable(_ctx):
@@ -356,38 +337,9 @@ def test_the_write_guard_refuses_before_the_cluster_is_touched():
     )
     token = audit_state.install()
     try:
-        with pytest.raises(ReadOnlyWriteBlockedError):
+        with pytest.raises(RuntimeError, match="cluster unreachable"):
             run_sql_plus_plus_query(ctx, "b", "s", "UPDATE users SET age = 25")
-        refusal = audit_state.get_refusal()
-        assert refusal is not None
-        assert refusal["event_id"] == 57488
-        assert refusal["outcome"] == "blocked"
-    finally:
-        audit_state.reset(token)
-
-
-def test_read_only_block_does_not_need_a_reachable_cluster():
-    """The guard is a policy decision, so it answers before any connection.
-
-    The caller now gets the accurate reason — blocked — rather than whichever
-    connection error happened to come first.
-    """
-
-    def unreachable(_ctx):
-        raise RuntimeError("cluster unreachable")
-
-    ctx = SimpleNamespace(
-        request_context=SimpleNamespace(
-            lifespan_context=SimpleNamespace(
-                cluster_provider=SimpleNamespace(get_cluster=unreachable),
-                read_only_mode=True,
-            )
-        )
-    )
-    token = audit_state.install()
-    try:
-        with pytest.raises(ReadOnlyWriteBlockedError):
-            run_sql_plus_plus_query(ctx, "b", "s", "UPDATE users SET age = 25")
+        assert audit_state.get_refusal() is None
     finally:
         audit_state.reset(token)
 
@@ -713,23 +665,14 @@ def test_statement_scope_denial_records_a_refusal():
     """The only place a statement-level scope denial is decided.
 
     It is also the only refusal that passes an explicit ``required_scope`` into
-    the state channel, because the class depends on the statement rather than
-    on the tool. Without this test, deleting the ``record_refusal`` call leaves
-    the suite green while a policy denial is recorded as
+    the state channel, because the class depends on the token rather than on the
+    tool. Without this test, deleting the ``record_refusal`` call leaves the
+    suite green while a policy denial is recorded as
     ``query write / error / execution_error`` -- an execution failure, not a
     refusal, and filterable rather than a security event.
     """
     token = SimpleNamespace(scopes=["couchbase-mcp:read"], claims={}, client_id="c")
-    ctx = SimpleNamespace(
-        request_context=SimpleNamespace(
-            lifespan_context=SimpleNamespace(
-                cluster_provider=SimpleNamespace(
-                    get_cluster=lambda _c: pytest.fail("must refuse before connecting")
-                ),
-                read_only_mode=False,
-            )
-        )
-    )
+    ctx = _query_ctx(read_only_mode=False, query_error=_readonly_violation())
     state_token = audit_state.install()
     try:
         with (
@@ -747,6 +690,5 @@ def test_statement_scope_denial_records_a_refusal():
     assert refusal["event_id"] == StatementScopeDeniedError.audit_event.id
     assert refusal["outcome"] == StatementScopeDeniedError.audit_outcome
     assert refusal["reason"] == StatementScopeDeniedError.audit_reason
-    # The two fields only this gate contributes.
+    # The field only this gate contributes.
     assert refusal["required_scope"] == "write"
-    assert refusal["statement_kind"]

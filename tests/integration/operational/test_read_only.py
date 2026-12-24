@@ -79,10 +79,10 @@ async def test_read_only_mode_blocks_dml_query_at_runtime() -> None:
 async def test_read_only_mode_blocks_dcl_grant_at_runtime() -> None:
     """In read-only mode, run_sql_plus_plus_query must reject DCL (GRANT/REVOKE).
 
-    GRANT/REVOKE are neither DML nor DDL, so lark-sqlpp's modifies_data /
-    modifies_structure checkers never flag them. The deny-by-default guard must
-    block them at the MCP layer before they reach the cluster — regression guard
-    for the reported read-only bypass.
+    GRANT/REVOKE are neither DML nor DDL, so a client-side DML/DDL check would
+    never flag them. The statement is sent with the Query Service ``readonly``
+    option, which rejects every write class — regression guard for the reported
+    read-only bypass.
     """
     bucket = require_test_bucket()
     scope = get_test_scope()
@@ -94,8 +94,9 @@ async def test_read_only_mode_blocks_dcl_grant_at_runtime() -> None:
                 "bucket_name": bucket,
                 "scope_name": scope,
                 # Targets a nonexistent user so the statement is harmless even if
-                # the guard regressed. The message assertion below confirms it was
-                # blocked by the read-only guard, not merely rejected cluster-side.
+                # the guard regressed. The message assertion below confirms the
+                # server's read-only rejection was reported as a read-only block,
+                # not as some other cluster-side error.
                 "query": "GRANT query_select ON default TO __nonexistent_user_for_test__",
             },
         )
@@ -106,8 +107,75 @@ async def test_read_only_mode_blocks_dcl_grant_at_runtime() -> None:
         )
         payload = str(extract_payload(response))
         assert "read-only mode" in payload, (
-            "GRANT must be blocked by the read-only guard, not merely rejected "
-            f"cluster-side. Error payload: {payload}"
+            "GRANT must be reported as a read-only block, not as some other "
+            f"cluster-side error. Error payload: {payload}"
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "statement_template",
+    [
+        pytest.param(
+            "INSERT INTO `{collection}` (KEY, VALUE) "
+            "VALUES ('__read_only_test_insert__', {{'x': 1}})",
+            id="insert",
+        ),
+        pytest.param(
+            "UPSERT INTO `{collection}` (KEY, VALUE) "
+            "VALUES ('__read_only_test_upsert__', {{'x': 1}})",
+            id="upsert",
+        ),
+        pytest.param(
+            "UPDATE `{collection}` SET x = 1 "
+            "WHERE META().id = '__nonexistent_for_test__'",
+            id="update",
+        ),
+        pytest.param(
+            "MERGE INTO `{collection}` AS t "
+            "USING [{{'id': '__nonexistent_for_test__'}}] AS s "
+            "ON META(t).id = s.id WHEN MATCHED THEN UPDATE SET t.x = 1",
+            id="merge",
+        ),
+        pytest.param(
+            "CREATE INDEX __read_only_test_idx ON `{collection}`(x)",
+            id="create-index",
+        ),
+        pytest.param(
+            "DROP INDEX `{collection}`.__nonexistent_index_for_test__",
+            id="drop-index",
+        ),
+    ],
+)
+async def test_read_only_mode_blocks_write_statements_at_runtime(
+    statement_template: str,
+) -> None:
+    """Every write class is rejected by the server and reported as a read-only block.
+
+    Each statement targets nothing real, so it is harmless even if read-only
+    enforcement regressed. The message assertion confirms the server's
+    rejection (error 1000) was mapped, not that some unrelated error occurred.
+    """
+    bucket = require_test_bucket()
+    scope = get_test_scope()
+    collection = get_test_collection()
+
+    async with create_mcp_session(extra_env=READ_ONLY_ENV) as session:
+        response = await session.call_tool(
+            "run_sql_plus_plus_query",
+            arguments={
+                "bucket_name": bucket,
+                "scope_name": scope,
+                "query": statement_template.format(collection=collection),
+            },
+        )
+
+        assert is_error_response(response), (
+            f"Write must fail in read-only mode. Got: {extract_payload(response)}"
+        )
+        payload = str(extract_payload(response))
+        assert "read-only mode" in payload, (
+            f"Expected a read-only block, got: {payload}"
         )
 
 

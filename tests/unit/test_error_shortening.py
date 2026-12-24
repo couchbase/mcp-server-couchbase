@@ -5,18 +5,11 @@ from unittest.mock import patch
 
 import pytest
 from fastmcp import Client, FastMCP
-from lark_sqlpp import parse_sqlpp
 
 from cb_mcp.servers.operational.spec import SPEC
 from cb_mcp.tool_registration import prepare_tools_for_registration
 from cb_mcp.utils.constants import MAX_ERROR_MESSAGE_LENGTH
 from cb_mcp.utils.error_handling import wrap_with_error_shortening
-
-
-def _parse_error(query: str) -> Exception:
-    with pytest.raises(Exception) as info:
-        parse_sqlpp(query)
-    return info.value
 
 
 class TestWrapper:
@@ -31,9 +24,14 @@ class TestWrapper:
         assert len(str(info.value)) <= MAX_ERROR_MESSAGE_LENGTH
         assert info.value.__cause__ is original
 
-    def test_parse_error_capped(self):
+    def test_multiline_error_capped(self):
+        """A parser-style message listing hundreds of expected tokens is capped."""
+
         def tool(query: str):
-            parse_sqlpp(query)
+            raise ValueError(
+                "Unexpected token at line 1, column 1.\nExpected one of:\n"
+                + "\n".join(f"\t* TOKEN_{n}" for n in range(500))
+            )
 
         with pytest.raises(RuntimeError) as info:
             wrap_with_error_shortening(tool)("")

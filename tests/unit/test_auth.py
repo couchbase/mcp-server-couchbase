@@ -433,14 +433,55 @@ def _ctx_with_modes(read_only_mode: bool = False):
     return ctx
 
 
+def _rejecting_bucket() -> MagicMock:
+    """A bucket whose scope rejects every query the way a ``readonly`` request
+    containing a write is rejected by the Query Service (error 1000)."""
+    error = Exception("streaming operation failed")
+    error.error_context = SimpleNamespace(  # type: ignore[attr-defined]
+        first_error_code=1000,
+        first_error_message=(
+            "The server or request is read-only and cannot accept this write statement."
+        ),
+    )
+    bucket = MagicMock()
+    bucket.scope.return_value.query.side_effect = error
+    return bucket
+
+
 class TestSqlPlusPlusScopeGate:
     """SQL++ tool: read-scoped tokens may SELECT but not mutate.
 
     The per-tool wrapper classifies run_sql_plus_plus_query as a read tool,
     so :read-only tokens can reach it. The tool itself must add a second
-    gate that rejects data/structure mutations unless :write is also held.
-    Without this, a :read-only token could escalate to writes via SQL++.
+    gate that rejects mutations unless :write is also held. The statement is
+    sent with the Query Service ``readonly`` option, and the server's rejection
+    is reported as a scope denial. Without this, a :read-only token could
+    escalate to writes via SQL++.
     """
+
+    def test_read_only_token_sends_the_readonly_option(self):
+        """A :read token's SELECT is sent with ``readonly``; a :write token's is not."""
+        for scopes, expected in (
+            ([SCOPE_READ], True),
+            ([SCOPE_READ, SCOPE_WRITE], False),
+        ):
+            ctx = _ctx_with_modes(read_only_mode=False)
+            bucket = MagicMock()
+            bucket.scope.return_value.query.return_value = iter([])
+            with (
+                patch(
+                    "cb_mcp.tools.operational.query.get_access_token",
+                    return_value=SimpleNamespace(scopes=scopes),
+                ),
+                patch("cb_mcp.tools.operational.query.get_cluster_connection"),
+                patch(
+                    "cb_mcp.tools.operational.query.connect_to_bucket",
+                    return_value=bucket,
+                ),
+            ):
+                run_sql_plus_plus_query(ctx, "b", "s", "SELECT 1")
+            kwargs = bucket.scope.return_value.query.call_args.kwargs
+            assert kwargs.get("read_only", False) is expected
 
     def test_read_only_token_blocks_insert(self):
         """A token with only SCOPE_READ must NOT be able to INSERT via SQL++."""
@@ -453,7 +494,10 @@ class TestSqlPlusPlusScopeGate:
                 return_value=token,
             ),
             patch("cb_mcp.tools.operational.query.get_cluster_connection"),
-            patch("cb_mcp.tools.operational.query.connect_to_bucket"),
+            patch(
+                "cb_mcp.tools.operational.query.connect_to_bucket",
+                return_value=_rejecting_bucket(),
+            ),
             pytest.raises(PermissionError) as excinfo,
         ):
             run_sql_plus_plus_query(
@@ -475,7 +519,10 @@ class TestSqlPlusPlusScopeGate:
                 return_value=token,
             ),
             patch("cb_mcp.tools.operational.query.get_cluster_connection"),
-            patch("cb_mcp.tools.operational.query.connect_to_bucket"),
+            patch(
+                "cb_mcp.tools.operational.query.connect_to_bucket",
+                return_value=_rejecting_bucket(),
+            ),
             pytest.raises(PermissionError),
         ):
             run_sql_plus_plus_query(
@@ -501,7 +548,10 @@ class TestSqlPlusPlusScopeGate:
                 return_value=token,
             ),
             patch("cb_mcp.tools.operational.query.get_cluster_connection"),
-            patch("cb_mcp.tools.operational.query.connect_to_bucket"),
+            patch(
+                "cb_mcp.tools.operational.query.connect_to_bucket",
+                return_value=_rejecting_bucket(),
+            ),
             pytest.raises(PermissionError) as excinfo,
         ):
             run_sql_plus_plus_query(
@@ -552,7 +602,10 @@ class TestSqlPlusPlusScopeGate:
                 return_value=None,
             ),
             patch("cb_mcp.tools.operational.query.get_cluster_connection"),
-            patch("cb_mcp.tools.operational.query.connect_to_bucket"),
+            patch(
+                "cb_mcp.tools.operational.query.connect_to_bucket",
+                return_value=_rejecting_bucket(),
+            ),
             pytest.raises(ValueError, match="not allowed in read-only mode"),
         ):
             run_sql_plus_plus_query(

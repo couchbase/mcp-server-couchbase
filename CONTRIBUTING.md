@@ -165,7 +165,7 @@ When implementing, in the server's tool package (`src/cb_mcp/tools/<server>/`):
 Keep the dependency footprint small — all servers ship in one distribution via PyPI and Docker, and are embedded in managed environments.
 
 - Discuss any new runtime dependency in an issue before adding it.
-- Prefer the standard library or existing dependencies (`couchbase`, `couchbase-operational-insights`, `fastmcp`, `click`, `lark-sqlpp`, ...).
+- Prefer the standard library or existing dependencies (`couchbase`, `couchbase-operational-insights`, `fastmcp`, `click`, ...).
 - Import a server's SDK only from that server's own modules, never from shared code.
 - Give every runtime dependency an upper bound, and comment any bound that is tighter than the next major, saying why it is needed.
 - Dependencies needed by only one opt-in feature belong in an optional extra (like `bedrock-embeddings`), not the core list.
@@ -242,7 +242,7 @@ Backed by the Couchbase Python SDK (`couchbase>=4.4`), targeting Couchbase Capel
 
 #### Read-only enforcement for SQL++
 
-`run_sql_plus_plus_query` is registered as a read-only tool but accepts any statement, so read-only mode is enforced at runtime by parsing the statement with `lark-sqlpp` (`modifies_data` / `modifies_structure`) and raising `ReadOnlyWriteBlockedError` (`src/cb_mcp/tools/operational/query.py`). Preserve this for any tool that runs user-supplied SQL++, and don't replace it with keyword or regex matching.
+`run_sql_plus_plus_query` is registered as a read-only tool but accepts any statement, so read-only mode (and a token lacking the write scope) is enforced at runtime by sending the statement with the Query Service `readonly` option, so the server itself rejects DML, DDL, DCL and writes inside UDFs. The server's error code 1000 is mapped to `ReadOnlyWriteBlockedError` or `StatementScopeDeniedError` (`src/cb_mcp/tools/operational/query.py`). Preserve this for any tool that runs user-supplied SQL++, and don't replace it with client-side parsing, keyword or regex matching.
 
 #### Multiple workers
 
@@ -257,7 +257,7 @@ Backed by the `couchbase-operational-insights` SDK, targeting **self-managed Ope
 - **Connections are HTTP(S) URLs**, not `couchbase://` connection strings (e.g. `http://localhost:8095`), configured through the `CB_OPERATIONAL_INSIGHTS_*` flags in `src/cb_mcp/servers/operational_insights/cli.py`.
 - **Prefix every tool name with `operational_insights_`** so it can never collide with an operational tool in a client connected to both servers.
 - **Read-only enforcement for queries:** `operational_insights_run_query_sync` / `_async` accept DDL and DML, so read-only mode (and a token lacking the write scope) is enforced at runtime by running the statement with `QueryOptions(readonly=True)`, so the cluster itself rejects DML/DDL — there is no client-side parser. Keep that for any new statement-running tool.
-- **Audit classification of statements** uses a deliberate `SELECT`/`EXPLAIN` allow-list (`_audit_statement_class` in `query.py`), because `lark-sqlpp` does not parse the Analytics dialect. Anything not provably a read is audited as a write — keep it fail-closed.
+- **Audit classification of statements** uses a deliberate `SELECT`/`EXPLAIN` allow-list (`_audit_statement_class` in `query.py`), because there is no client-side parser for the Analytics dialect. Anything not provably a read is audited as a write — keep it fail-closed.
 - **`COPY ... TO` needs its own read-only check.** The cluster classifies it as read-only, so `readonly=True` does not block it, but it writes to external storage or a KV collection. The query tools block it client-side in read-only mode — keep that check, and treat `copy_to_*` arguments as a write for annotations and auditing.
 - **Async query handles are per-process state** (`src/cb_mcp/utils/operational_insights/handle_registry.py`), which is why this server sets `supports_multiple_workers=False`. New async-style tools should reuse the registry rather than add a second store, and must not assume multi-worker deployment.
 - **Result size**: row-returning tools stream through `collect_rows_within_budget(..., limit_bytes=max_query_result_size_for(ctx))`, which honours `--operational-insights-query-result-max-size` and reports `truncated: true` when the budget is hit. Do the same in new row-returning tools.
