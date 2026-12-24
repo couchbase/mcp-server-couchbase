@@ -11,6 +11,7 @@ than letting them propagate (``discover_tool_input_values``). Read tools whose
 only failure mode is an unreachable cluster still return bare data and raise.
 """
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -58,15 +59,51 @@ def _truncate(text: str) -> str:
     )
 
 
+def _forbidden_message(context: Any) -> str | None:
+    """Say which permission is missing when the cluster refused a request with 403.
+
+    The SDK reports a 403 from a management endpoint (listing scopes, managing
+    buckets or indexes) as ``InternalServerFailureException: Operation failed``.
+    The status and the server's reason, including the permission the user
+    lacks, are only in the HTTP error context. ``None`` for anything that is not
+    a 403.
+    """
+    if getattr(context, "response_code", None) != 403:
+        return None
+    body = getattr(context, "response_body", None)
+    reason = None
+    if isinstance(body, str) and body.strip():
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            reason = parsed.get("message")
+            permissions = parsed.get("permissions")
+            if isinstance(permissions, list) and permissions:
+                missing = ", ".join(str(p) for p in permissions)
+                reason = f"{reason or 'Missing permissions'}: {missing}"
+        else:
+            reason = body.strip()
+    if not reason:
+        path = getattr(context, "path", None)
+        reason = f"the request to {path} was refused" if path else "request refused"
+    return (
+        "Permission denied (HTTP 403). The Couchbase user lacks a permission "
+        f"this tool needs. {reason}"
+    )
+
+
 def error_message(error: Exception | str) -> str:
     """Condense an exception into a short message for the MCP client.
 
     ``str()`` of a Couchbase SDK query exception is a full dump: the SQL++
     statement, every bound parameter (for vector tools the whole embedding), node
     addresses and a C++ source path. When the exception carries a query/analytics
-    error context, the server's own ``code: message`` is returned instead.
-    Anything else is ``str(error)``. The result is capped at
-    ``MAX_ERROR_MESSAGE_LENGTH`` characters.
+    error context, the server's own ``code: message`` is returned instead. When
+    it carries an HTTP 403, the missing permission is returned instead. Anything
+    else is ``str(error)``. The result is capped at ``MAX_ERROR_MESSAGE_LENGTH``
+    characters.
 
     The context is read by duck typing (``error_context``) because this module is
     shared with the Operational Insights server, whose process must not import the
@@ -77,6 +114,9 @@ def error_message(error: Exception | str) -> str:
     message = getattr(context, "first_error_message", None)
     if code is not None or message:
         return _truncate(f"{code}: {message}" if code is not None else str(message))
+    forbidden = _forbidden_message(context)
+    if forbidden is not None:
+        return _truncate(forbidden)
     return _truncate(str(error))
 
 
