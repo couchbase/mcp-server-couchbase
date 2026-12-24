@@ -4,9 +4,12 @@ Integration tests verifying the server's read-only-mode behavior end-to-end.
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 from conftest import (
     create_mcp_session,
+    direct_cluster,
     extract_payload,
     get_test_collection,
     get_test_scope,
@@ -24,6 +27,11 @@ WRITE_TOOL_NAMES = frozenset(
         "delete_active_query",
     }
 )
+
+# Names the write-blocking test would create if read-only enforcement regressed;
+# its finally-block removes them again.
+LEFTOVER_DOCUMENT_IDS = ("__read_only_test_insert__", "__read_only_test_upsert__")
+LEFTOVER_INDEX = "__read_only_test_idx"
 
 # Env var override that flips the server into read-only mode for one session.
 READ_ONLY_ENV = {"CB_MCP_READ_ONLY_MODE": "true"}
@@ -160,23 +168,38 @@ async def test_read_only_mode_blocks_write_statements_at_runtime(
     scope = get_test_scope()
     collection = get_test_collection()
 
-    async with create_mcp_session(extra_env=READ_ONLY_ENV) as session:
-        response = await session.call_tool(
-            "run_sql_plus_plus_query",
-            arguments={
-                "bucket_name": bucket,
-                "scope_name": scope,
-                "query": statement_template.format(collection=collection),
-            },
-        )
+    try:
+        async with create_mcp_session(extra_env=READ_ONLY_ENV) as session:
+            response = await session.call_tool(
+                "run_sql_plus_plus_query",
+                arguments={
+                    "bucket_name": bucket,
+                    "scope_name": scope,
+                    "query": statement_template.format(collection=collection),
+                },
+            )
 
-        assert is_error_response(response), (
-            f"Write must fail in read-only mode. Got: {extract_payload(response)}"
-        )
-        payload = str(extract_payload(response))
-        assert "read-only mode" in payload, (
-            f"Expected a read-only block, got: {payload}"
-        )
+            assert is_error_response(response), (
+                f"Write must fail in read-only mode. Got: {extract_payload(response)}"
+            )
+            payload = str(extract_payload(response))
+            assert "read-only mode" in payload, (
+                f"Expected a read-only block, got: {payload}"
+            )
+    finally:
+        # If read-only enforcement ever regressed, the INSERT, UPSERT and CREATE
+        # INDEX cases would have written to the test collection and the
+        # assertion above would fail before anything cleaned up. Remove those
+        # leftovers through a write-capable connection (not the read-only
+        # server under test), so a failure here does not poison later runs.
+        with contextlib.suppress(Exception):
+            cluster = direct_cluster()
+            keyspace = f"`{bucket}`.`{scope}`.`{collection}`"
+            cluster.query(
+                f"DELETE FROM {keyspace} WHERE META().id IN "
+                f"['{LEFTOVER_DOCUMENT_IDS[0]}', '{LEFTOVER_DOCUMENT_IDS[1]}']"
+            ).execute()
+            cluster.query(f"DROP INDEX `{LEFTOVER_INDEX}` ON {keyspace}").execute()
 
 
 @pytest.mark.asyncio
