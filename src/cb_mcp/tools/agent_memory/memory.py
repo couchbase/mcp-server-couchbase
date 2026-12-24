@@ -19,12 +19,17 @@ Errors follow the operational server's conventions:
 
 Either way the full error goes to the server log and the client gets the short
 form from ``agent_memory_error_message``.
+
+If Agent Memory answers 401 to this server's client-credentials token
+(self-managed), the token is renewed and the call retried once; see
+``_call_with_session``.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from fastmcp import Context
 
@@ -35,7 +40,10 @@ from ...servers.agent_memory.constants import (
     MAX_FACTS_PER_CALL,
     MAX_SEARCH_LIMIT,
 )
-from ...utils.agent_memory.context import get_caller_session
+from ...utils.agent_memory.context import (
+    get_agent_memory_provider,
+    get_caller_session,
+)
 from ...utils.agent_memory.errors import (
     AgentMemoryToolError,
     agent_memory_error_message,
@@ -43,9 +51,11 @@ from ...utils.agent_memory.errors import (
 from ...utils.responses import tool_error, tool_success
 
 if TYPE_CHECKING:
-    from agentmemory import MemoryBlock
+    from agentmemory import MemoryBlock, SessionResource
 
 logger = logging.getLogger(f"{AGENT_MEMORY_LOGGER_NAMESPACE}.tools.memory")
+
+T = TypeVar("T")
 
 
 def search_memory(
@@ -57,12 +67,14 @@ def search_memory(
     context might matter. The search is semantic and covers everything this
     user has stored from any client; you do not need to pass a user or session.
 
+    Results come most relevant first, each with ``block_id``, ``text``,
+    ``created_at`` and, when available, a ``score``. The score only ranks
+    results within one search: higher means more relevant, but it is not a
+    0-1 probability and cannot be compared across searches or used as a cutoff.
+
     Args:
         query: What to look for, in natural language.
         limit: The most results to return (1-50, default 10).
-
-    Returns a list of memories, most relevant first. Each has ``block_id``,
-    ``text``, ``created_at`` and, when available, a relevance ``score``.
     """
     if not query or not query.strip():
         raise ValueError("query must not be empty.")
@@ -71,14 +83,16 @@ def search_memory(
     from agentmemory import FilterOptions  # noqa: PLC0415
 
     try:
-        session = get_caller_session(ctx).session
-        result = session.search_memory(
-            query=query,
-            # "all": search every session of this user, not only session "0".
-            # The SDK's default is the current session only; we need
-            # user-level search, so the filter is set here rather than left
-            # to the caller.
-            filters=FilterOptions(session_ids="all", relevant_k=limit),
+        result = _call_with_session(
+            ctx,
+            lambda session: session.search_memory(
+                query=query,
+                # "all": search every session of this user, not only session
+                # "0". The SDK's default is the current session only; we need
+                # user-level search, so the filter is set here rather than
+                # left to the caller.
+                filters=FilterOptions(session_ids="all", relevant_k=limit),
+            ),
         )
         blocks = result.memory_blocks[:limit]
         logger.info(f"Memory search returned {len(blocks)} result(s)")
@@ -111,8 +125,9 @@ def add_memory(ctx: Context, facts: list[str]) -> dict[str, Any]:
     """
     try:
         cleaned = _validate_facts(facts)
-        session = get_caller_session(ctx).session
-        response = session.add_memory(facts=cleaned)
+        response = _call_with_session(
+            ctx, lambda session: session.add_memory(facts=cleaned)
+        )
         logger.info(
             f"Added memory: {response.accepted_count} accepted, "
             f"{response.rejected_count} rejected"
@@ -132,6 +147,35 @@ def add_memory(ctx: Context, facts: list[str]) -> dict[str, Any]:
 
 
 # --- helpers -----------------------------------------------------------------
+
+
+def _call_with_session(ctx: Context, operation: Callable[[SessionResource], T]) -> T:
+    """Run ``operation`` on the caller's session "0".
+
+    If Agent Memory rejects this server's access token (401), the cached
+    client-credentials token is dropped and the whole call, including the
+    user/session check, is retried once with a new one. That covers a token
+    revoked or expired early, which the token source's own expiry estimate
+    cannot see. Retrying is safe for writes too: a 401 means the request was
+    refused before Agent Memory did anything.
+
+    Not retried: a 403 (the token is valid but its role is too low, so a new
+    token would be refused the same way) and an API key (nothing to renew).
+    """
+    from agentmemory import AuthenticationError, AuthorizationError  # noqa: PLC0415
+
+    try:
+        return operation(get_caller_session(ctx).session)
+    except AuthenticationError as e:
+        if isinstance(e, AuthorizationError):
+            raise
+        if not get_agent_memory_provider(ctx).renew_backend_token():
+            raise
+        logger.info(
+            "Agent Memory rejected this server's access token; "
+            "getting a new one and retrying once"
+        )
+        return operation(get_caller_session(ctx).session)
 
 
 def _validate_facts(facts: list[str]) -> list[str]:

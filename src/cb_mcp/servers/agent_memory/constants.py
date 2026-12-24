@@ -54,3 +54,12 @@ MAX_SEARCH_LIMIT = 50
 #: one call should not be able to push an unbounded payload.
 MAX_FACTS_PER_CALL = 20
 MAX_FACT_LENGTH = 4000
+
+# --- Hop 2: how this server authenticates to Agent Memory (AM-F8, AM-F9) -----
+
+#: Managed (Capella) Agent Memory: a static API key, sent as the bearer token.
+AUTH_MODE_API_KEY = "api_key"
+
+#: Self-managed Agent Memory: this server is an OAuth client and gets its own
+#: access token with the client-credentials grant, renewed before it expires.
+AUTH_MODE_CLIENT_CREDENTIALS = "client_credentials"

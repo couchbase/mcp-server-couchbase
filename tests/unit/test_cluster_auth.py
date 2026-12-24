@@ -161,6 +161,16 @@ class TestClusterTokenSource:
 
         assert client.calls[0][1]["scope"] == "couchbase"
 
+    def test_audience_is_left_out_when_not_configured(self) -> None:
+        """Keycloak and Entra ID set ``aud`` themselves (Agent Memory hop 2)."""
+        config = ClusterJwtConfig(**{**CONFIG.__dict__, "audience": None})
+        client = _FakeClient([_response({"access_token": "t1", "expires_in": 3600})])
+        source = ClusterTokenSource(config, http_client=client)  # type: ignore[arg-type]
+
+        source.token()
+
+        assert "audience" not in client.calls[0][1]
+
     def test_token_is_reused_until_it_nears_expiry(self, monkeypatch) -> None:
         source, client = _source(
             [_response({"access_token": "t1", "expires_in": 3600})]

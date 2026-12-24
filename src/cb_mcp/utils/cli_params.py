@@ -62,7 +62,10 @@ from ..core.cli.options import (
 from ..core.origin_guard import parse_allowed_hosts, parse_allowed_origins
 from ..core.serving import ServingConfig
 from ..core.spec import Deployment, ServerSpec
-from ..servers.agent_memory.cli import agent_memory_credential_options
+from ..servers.agent_memory.cli import (
+    agent_memory_credential_options,
+    resolve_agent_memory_settings,
+)
 from ..servers.operational_insights.cli import (
     operational_insights_credential_options,
     resolve_operational_insights_settings,
@@ -171,18 +174,26 @@ INSIGHTS_CREDENTIALS = CredentialProfile(
     log_warnings=warn_about_operational_insights_settings,
 )
 
-#: The Agent Memory server's backend endpoint and credential, plus how it
-#: turns the caller's OAuth token into an Agent Memory user. The spec
-#: classifies every key here (``agent_memory_token`` as a secret), so adding a
-#: key means classifying it there too (test_settings_classification).
+#: The Agent Memory server's backend endpoint and hop-2 credential (an API
+#: key, or client credentials), plus how it turns the caller's OAuth token
+#: into an Agent Memory user. ``resolve`` checks the credential settings at
+#: startup and adds the resolved ``agent_memory_auth_mode``. The spec
+#: classifies every key here (the API key and client secret as secrets), so
+#: adding a key means classifying it there too (test_settings_classification).
 AGENT_MEMORY_CREDENTIALS = CredentialProfile(
     options=agent_memory_credential_options,
     settings_keys=(
         "agent_memory_url",
-        "agent_memory_token",
+        "agent_memory_api_key",
+        "agent_memory_token_url",
+        "agent_memory_client_id",
+        "agent_memory_client_secret",
+        "agent_memory_audience",
+        "agent_memory_scope",
         "agent_memory_user_claim",
         "agent_memory_jit_user_creation",
     ),
+    resolve=resolve_agent_memory_settings,
 )
 
 

@@ -24,6 +24,7 @@ from agentmemory import (  # noqa: E402
     TimeoutError,
 )
 
+from cb_mcp.cluster_auth import ClusterTokenError  # noqa: E402
 from cb_mcp.tools.agent_memory import TOOL_SET  # noqa: E402
 from cb_mcp.tools.agent_memory.memory import add_memory, search_memory  # noqa: E402
 from cb_mcp.utils.agent_memory.errors import (  # noqa: E402
@@ -43,9 +44,12 @@ class FakeSession:
         self.session_id = session_id
         self.added = []
         self.searches = []
-        self.fail_with = None  # an SDK exception to raise from the next call
+        self.fail_with = None  # an SDK exception to raise on every call
+        self.fail_next = []  # SDK exceptions to raise once each, in order
 
     def _maybe_fail(self):
+        if self.fail_next:
+            raise self.fail_next.pop(0)
         if self.fail_with is not None:
             raise self.fail_with
 
@@ -128,7 +132,7 @@ def make_provider(client, **settings):
     provider = AgentMemoryProvider(
         settings={
             "agent_memory_url": "http://am.example",
-            "agent_memory_token": "service-token",
+            "agent_memory_api_key": "service-api-key",
             "agent_memory_user_claim": "sub",
             "agent_memory_jit_user_creation": False,
             **settings,
@@ -385,7 +389,7 @@ def test_rejected_service_credential_says_whose_credential(wire, error):
     message = add_memory(CTX, ["x"])["error"]
 
     assert message.startswith(f"{type(error).__name__}: {error.message}")
-    assert "CB_AGENT_MEMORY_TOKEN" in message
+    assert "CB_AGENT_MEMORY_API_KEY" in message
 
 
 @pytest.mark.parametrize(
@@ -412,32 +416,173 @@ def test_our_own_errors_keep_their_message_and_type():
     assert agent_memory_error_message(ValueError("bad")) == "bad"
 
 
+# --- hop 2: the server's own credential (AM-F8, AM-F9) -----------------------
+
+#: A complete self-managed client-credentials configuration.
+CC = {
+    "agent_memory_token_url": "https://idp.example/token",
+    "agent_memory_client_id": "mcp-server",
+    "agent_memory_client_secret": "cc-secret",
+    "agent_memory_audience": "agentmemory",
+}
+
+
+class FakeTokenSource:
+    def __init__(self, config):
+        self.config = config
+        self.invalidations = 0
+        self.closed = False
+
+    def token(self):
+        return "jwt"
+
+    def invalidate(self):
+        self.invalidations += 1
+
+    def close(self):
+        self.closed = True
+
+
+def _capture_client(monkeypatch):
+    """Replace the SDK client constructor; return what it was called with."""
+    calls = {}
+
+    def fake_client(base_url, token):
+        calls.update(base_url=base_url, token=token)
+        return FakeClient()
+
+    monkeypatch.setattr(agentmemory, "AgentMemoryClient", fake_client)
+    return calls
+
+
+def test_managed_presents_the_api_key(monkeypatch):
+    calls = _capture_client(monkeypatch)
+    provider = AgentMemoryProvider(
+        settings={"agent_memory_url": "https://am.cloud", "agent_memory_api_key": "k"}
+    )
+    provider._client()
+    assert calls == {"base_url": "https://am.cloud", "token": "k"}
+    assert provider.renew_backend_token() is False  # a key cannot be renewed
+
+
+def test_self_managed_presents_a_renewing_client_credentials_token(monkeypatch):
+    """The SDK is given the source's token method, so renewals reach it."""
+    calls = _capture_client(monkeypatch)
+    monkeypatch.setattr("providers.agent_memory.ClusterTokenSource", FakeTokenSource)
+    provider = AgentMemoryProvider(settings={"agent_memory_url": "http://am", **CC})
+
+    provider._client()
+
+    source = provider._token_source
+    assert calls["token"] == source.token  # the method, not a fixed string
+    assert source.config.token_url == "https://idp.example/token"  # noqa: S105 - a URL
+    assert source.config.client_id == "mcp-server"
+    assert source.config.audience == "agentmemory"
+    assert "cc-secret" not in repr(source.config)  # AM-S4
+    provider.close()
+    assert source.closed
+
+
+def test_a_401_renews_the_token_and_retries_once(wire):
+    client = FakeClient()
+    alice = client.add_user("alice")
+    alice.sessions["0"].fail_next = [AuthenticationError("Token expired")]
+    provider = make_provider(client)
+    provider._token_source = FakeTokenSource(config=None)
+    wire(provider, {"sub": "alice"})
+
+    result = add_memory(CTX, ["x"])
+
+    assert result["success"] is True
+    assert provider._token_source.invalidations == 1
+    assert alice.sessions["0"].added == [["x"]]
+
+
+def test_a_second_401_is_not_retried_again(wire):
+    client = FakeClient()
+    client.add_user("alice").sessions["0"].fail_with = AuthenticationError("bad")
+    provider = make_provider(client)
+    provider._token_source = FakeTokenSource(config=None)
+    wire(provider, {"sub": "alice"})
+
+    with pytest.raises(RuntimeError, match="AuthenticationError"):
+        search_memory(CTX, "x")
+    assert provider._token_source.invalidations == 1
+
+
+def test_a_403_is_not_retried(wire):
+    """A valid token whose role is too low: a new token would fail the same way."""
+    client = FakeClient()
+    client.add_user("alice").sessions["0"].fail_next = [AuthorizationError("ams_rw")]
+    provider = make_provider(client)
+    provider._token_source = FakeTokenSource(config=None)
+    wire(provider, {"sub": "alice"})
+
+    assert add_memory(CTX, ["x"])["success"] is False
+    assert provider._token_source.invalidations == 0
+
+
+def test_a_401_with_an_api_key_is_not_retried(wire):
+    client = FakeClient()
+    alice = client.add_user("alice")
+    alice.sessions["0"].fail_next = [AuthenticationError("revoked")]
+    wire(make_provider(client), {"sub": "alice"})
+
+    assert add_memory(CTX, ["x"])["success"] is False
+    assert alice.sessions["0"].added == []
+
+
+def test_identity_provider_failure_hides_its_url(wire):
+    """The token source's message names the IdP URL; callers get a fixed one."""
+    error = ClusterTokenError(
+        "Could not reach the authorization server at https://idp.internal/token"
+    )
+    _alice_with_failing_session(wire, error)
+
+    message = add_memory(CTX, ["x"])["error"]
+
+    assert "idp.internal" not in message
+    assert message.startswith("AgentMemoryTokenError:")
+
+
 # --- provider configuration --------------------------------------------------------
 
 
-def test_provider_refuses_to_connect_without_a_token(monkeypatch):
+def test_provider_refuses_to_connect_without_a_credential(monkeypatch):
     """Fail closed: never fall back to the SDK's AGENTMEMORY_JWT_TOKEN env var."""
     monkeypatch.setenv("AGENTMEMORY_JWT_TOKEN", "stray-credential")
     provider = AgentMemoryProvider(
-        settings={"agent_memory_url": "http://am.example", "agent_memory_token": None}
+        settings={"agent_memory_url": "http://am.example", "agent_memory_api_key": None}
     )
-    with pytest.raises(AgentMemoryNotConfiguredError, match="CB_AGENT_MEMORY_TOKEN"):
+    with pytest.raises(AgentMemoryNotConfiguredError) as raised:
         provider._client()
+    # Names both ways to fix it: managed and self-managed.
+    assert "CB_AGENT_MEMORY_API_KEY" in str(raised.value)
+    assert "CB_AGENT_MEMORY_CLIENT_ID" in str(raised.value)
 
 
 def test_provider_refuses_to_connect_without_a_url():
-    provider = AgentMemoryProvider(settings={"agent_memory_token": "t"})
+    provider = AgentMemoryProvider(settings={"agent_memory_api_key": "k"})
     with pytest.raises(AgentMemoryNotConfiguredError, match="CB_AGENT_MEMORY_URL"):
         provider._client()
 
 
-def test_configuration_never_reports_the_token():
+def test_configuration_never_reports_the_api_key():
     provider = AgentMemoryProvider(
-        settings={"agent_memory_url": "http://am", "agent_memory_token": "secret"}
+        settings={"agent_memory_url": "http://am", "agent_memory_api_key": "am-key-7f3"}
     )
     config = provider.get_configuration(None)
-    assert "secret" not in str(config)
-    assert config["agent_memory_token_configured"] is True
+    assert "am-key-7f3" not in str(config)
+    assert config["agent_memory_api_key_configured"] is True
+    assert config["agent_memory_auth_mode"] == "api_key"
+
+
+def test_configuration_never_reports_the_client_secret():
+    provider = AgentMemoryProvider(settings={"agent_memory_url": "http://am", **CC})
+    config = provider.get_configuration(None)
+    assert "cc-secret" not in str(config)
+    assert config["agent_memory_client_secret_configured"] is True
+    assert config["agent_memory_auth_mode"] == "client_credentials"
 
 
 def test_tool_set_classifies_add_as_write_and_search_as_read():

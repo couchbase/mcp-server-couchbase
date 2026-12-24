@@ -24,6 +24,11 @@ class AgentMemoryProvider(ProviderLifecycle, Protocol):
     ``default_session``
         The user's session ``"0"``, checked (and created if missing) on
         every call.
+
+    ``renew_backend_token``
+        Drop this server's cached Agent Memory access token so the next
+        request gets a new one. ``False`` when the credential cannot be
+        renewed (an API key).
     """
 
     user_claim: str
@@ -31,3 +36,5 @@ class AgentMemoryProvider(ProviderLifecycle, Protocol):
     def default_session(
         self, user_id: str, *, display_name: str | None = None
     ) -> SessionResource: ...
+
+    def renew_backend_token(self) -> bool: ...

@@ -59,6 +59,7 @@ import uvicorn
 from fastmcp import FastMCP
 from fastmcp.server.http import StarletteWithLifespan
 
+from cb_mcp.auth import OAuthConfigError, require_authenticated_callers
 from cb_mcp.core.app import build_app, run_app
 from cb_mcp.core.cli import DefaultGroup
 from cb_mcp.core.contracts import ProviderLifecycle
@@ -201,6 +202,15 @@ def _build_server(
     cli.gating.warn_if_clamped()
     server.credentials.warn_about(params)
     auth = cli.resolve_auth(spec)
+    if spec.requires_authenticated_caller:
+        try:
+            require_authenticated_callers(
+                server_name=spec.display_name,
+                transport=cli.transport.transport,
+                oauth_enabled=auth is not None,
+            )
+        except OAuthConfigError as e:
+            raise click.UsageError(str(e)) from e
     # Resolved before anything connects: a deployment that configured both
     # cluster auth modes, or only part of one, fails here rather than on its
     # first tool call.

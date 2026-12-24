@@ -8,6 +8,7 @@ without matching on message text.
 short text the client sees.
 """
 
+from ...cluster_auth import ClusterTokenError
 from ..responses import error_message
 
 
@@ -39,11 +40,23 @@ _UNREACHABLE = (
     "failing, ask the server administrator to check it is running."
 )
 
+#: Shown when this server cannot get its own access token for self-managed
+#: Agent Memory. The token source's own message names the identity provider's
+#: URL and this server's client id: useful in the server log, not for callers.
+_IDP_UNAVAILABLE = (
+    "AgentMemoryTokenError: this server could not get its Agent Memory access "
+    "token from the identity provider. Ask the server administrator to check "
+    "the CB_AGENT_MEMORY_TOKEN_URL, CLIENT_ID, CLIENT_SECRET, AUDIENCE and "
+    "SCOPE settings."
+)
+
 #: Appended to a 401/403. The rejected credential is this MCP server's own
 #: service credential, not the caller's login, so say so.
 _CREDENTIAL_HINT = (
     "Agent Memory rejected this MCP server's service credential. Ask the server "
-    "administrator to check CB_AGENT_MEMORY_TOKEN and the role it grants."
+    "administrator to check CB_AGENT_MEMORY_API_KEY (managed) or the "
+    "CB_AGENT_MEMORY_CLIENT_* settings (self-managed), and the role the "
+    "credential grants."
 )
 
 
@@ -57,6 +70,8 @@ def agent_memory_error_message(error: Exception | str) -> str:
     * Connection failures and timeouts get a fixed message, because the SDK's
       text includes the HTTP library's error and can name the service host.
     * 401 and 403 say whose credential was rejected (this server's).
+    * A failure to get this server's own access token (self-managed) gets a
+      fixed message, without the identity provider's URL.
     * Anything that is not an SDK error (our own ``AgentMemoryToolError``s, a
       ``ValueError`` from validation) goes through the shared
       ``error_message`` unchanged, because we wrote those messages for the
@@ -65,6 +80,8 @@ def agent_memory_error_message(error: Exception | str) -> str:
     The SDK is imported here rather than at the top so this module still
     imports where the SDK is not installed (Python 3.11).
     """
+    if isinstance(error, ClusterTokenError):
+        return _IDP_UNAVAILABLE
     try:
         import agentmemory  # noqa: PLC0415
     except ImportError:

@@ -40,17 +40,28 @@ SPEC = ServerSpec(
     # no forwarding hook to call, so there is nothing to route here.
     sdk_log_hook=NO_SDK_LOG_HOOK,
     reported_dependencies=("couchbase-agent-memory",),
-    # The URL, claim name and JIT switch are configuration, safe to log. The
-    # token is the backend credential (AM-S4): its presence may be logged,
-    # never its value.
+    # Endpoints, the client id, audience, scope, claim name, JIT switch and the
+    # resolved auth mode are configuration, safe to log. The API key and the
+    # client secret are hop-2 credentials (AM-S4): their presence may be
+    # logged, never their value.
     safe_settings_keys=(
         "agent_memory_url",
+        "agent_memory_token_url",
+        "agent_memory_client_id",
+        "agent_memory_audience",
+        "agent_memory_scope",
+        "agent_memory_auth_mode",
         "agent_memory_user_claim",
         "agent_memory_jit_user_creation",
     ),
-    secret_settings_keys=("agent_memory_token",),
+    secret_settings_keys=("agent_memory_api_key", "agent_memory_client_secret"),
     # Audited under its own Tier-2 block (0x11000). The block is allocated
     # before the tools exist so its id range is fixed from the first release;
     # only the shared status tool is classified in it so far.
     audit_package="agent_memory",
+    # Memory is keyed to the user in the caller's OAuth token, so the server
+    # refuses to start without one: Streamable HTTP with OAuth only (AM-F2,
+    # "Hop 1 is always OAuth"). stdio cannot carry OAuth, and an unverified
+    # env-var user id would let anyone claim any user (PRD, Alternative 2).
+    requires_authenticated_caller=True,
 )

@@ -12,12 +12,20 @@ and friends already mean the operational cluster, and several subcommands can
 run from one shell or ``.env``.
 
 Options are optional (no ``required=True``) so ``--help`` and tool discovery
-work without a backend. The provider checks them when it first connects.
+work without a backend. A conflicting or half-set credential fails at startup;
+a missing one fails on the first tool call (see ``backend_auth``).
 """
+
+from collections.abc import Mapping
+from typing import Any
 
 import click
 
 from ...core.cli.options import compose
+from ...utils.agent_memory.backend_auth import (
+    AgentMemoryAuthConfigError,
+    resolve_auth_mode,
+)
 from .constants import DEFAULT_USER_CLAIM
 
 agent_memory_credential_options = compose(
@@ -28,13 +36,51 @@ agent_memory_credential_options = compose(
         help="Agent Memory endpoint URL, e.g. http://localhost:8000 for a "
         "self-managed server or the https:// endpoint of a Capella-managed one.",
     ),
+    # Hop 2 credential. Set exactly one of: the API key (managed), or the four
+    # client-credential settings (self-managed). See
+    # cb_mcp.utils.agent_memory.backend_auth for the rules.
     click.option(
-        "--agent-memory-token",
-        "agent_memory_token",
-        envvar="CB_AGENT_MEMORY_TOKEN",
-        help="Bearer credential this server presents to Agent Memory: a Capella "
-        "API key for managed Agent Memory, or an access token for self-managed. "
-        "Needs the ams_rw role when Agent Memory enforces authorization.",
+        "--agent-memory-api-key",
+        "agent_memory_api_key",
+        envvar="CB_AGENT_MEMORY_API_KEY",
+        help="Managed (Capella) Agent Memory: the API key this server presents. "
+        "Do not combine with the client-credential options.",
+    ),
+    click.option(
+        "--agent-memory-token-url",
+        "agent_memory_token_url",
+        envvar="CB_AGENT_MEMORY_TOKEN_URL",
+        help="Self-managed Agent Memory: the identity provider's token endpoint, "
+        "where this server gets its own access token (client-credentials grant).",
+    ),
+    click.option(
+        "--agent-memory-client-id",
+        "agent_memory_client_id",
+        envvar="CB_AGENT_MEMORY_CLIENT_ID",
+        help="Self-managed Agent Memory: this server's OAuth client id.",
+    ),
+    click.option(
+        "--agent-memory-client-secret",
+        "agent_memory_client_secret",
+        envvar="CB_AGENT_MEMORY_CLIENT_SECRET",
+        help="Self-managed Agent Memory: this server's OAuth client secret.",
+    ),
+    click.option(
+        "--agent-memory-audience",
+        "agent_memory_audience",
+        envvar="CB_AGENT_MEMORY_AUDIENCE",
+        help="Self-managed Agent Memory, optional: the audience parameter to "
+        "send with the token request, for identity providers that take it "
+        "(Auth0). Keycloak ignores it; set the audience with a mapper instead. "
+        "The token's aud must match Agent Memory's OIDC_AUDIENCE.",
+    ),
+    click.option(
+        "--agent-memory-scope",
+        "agent_memory_scope",
+        envvar="CB_AGENT_MEMORY_SCOPE",
+        help="Self-managed Agent Memory, optional: the scope to request, for "
+        "identity providers that need one (Entra ID: api://<app>/.default; "
+        "Okta: a custom scope).",
     ),
     click.option(
         "--agent-memory-user-claim",
@@ -56,3 +102,18 @@ agent_memory_credential_options = compose(
         "a caller with no Agent Memory user gets a user-not-found error.",
     ),
 )
+
+
+def resolve_agent_memory_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The credential settings slice, plus the hop-2 auth mode it configures.
+
+    Runs at startup, so a conflicting or half-set credential stops the server
+    with a usage error instead of failing on every tool call. Adds
+    ``agent_memory_auth_mode`` (``"api_key"``, ``"client_credentials"`` or
+    ``None``) so the status tool and the startup log show which one is in use.
+    """
+    try:
+        mode = resolve_auth_mode(settings)
+    except AgentMemoryAuthConfigError as e:
+        raise click.UsageError(str(e)) from e
+    return {**settings, "agent_memory_auth_mode": mode}

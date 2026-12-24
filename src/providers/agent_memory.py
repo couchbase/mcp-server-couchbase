@@ -6,6 +6,12 @@ Holds the two things that outlive a single tool call:
   authenticates as this MCP server (a service credential), not as any end
   user: Agent Memory authorizes credentials, and the end user travels as the
   ``user_id`` in each request (PRD, "Authentication, by hop").
+* for self-managed Agent Memory, the ``ClusterTokenSource`` that gets this
+  server's access token with the client-credentials grant and renews it
+  before it expires (AM-F9, AM-P2). The client is given the source's
+  ``token`` method rather than a token, and the SDK calls it on every
+  request, so a renewed token is picked up without rebuilding the client.
+  Managed Agent Memory uses the API key as is (AM-F8).
 
 Each call checks that the user and session ``"0"`` exist (two small reads) and
 creates them if needed. There is no cache: the reads are cheap next to the
@@ -26,7 +32,15 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp import Context
 
-from cb_mcp.servers.agent_memory.constants import DEFAULT_USER_CLAIM
+from cb_mcp.cluster_auth import ClusterTokenSource
+from cb_mcp.servers.agent_memory.constants import (
+    AUTH_MODE_API_KEY,
+    DEFAULT_USER_CLAIM,
+)
+from cb_mcp.utils.agent_memory.backend_auth import (
+    client_credentials_config,
+    resolve_auth_mode,
+)
 from cb_mcp.utils.agent_memory.errors import AgentMemoryNotConfiguredError
 from cb_mcp.utils.agent_memory.sessions import ensure_default_session
 
@@ -47,6 +61,8 @@ class AgentMemoryProvider:
         self._settings = settings
         self._lock = threading.Lock()
         self._client_instance: AgentMemoryClient | None = None
+        # Self-managed only: renews this server's own access token.
+        self._token_source: ClusterTokenSource | None = None
 
     # --- AgentMemoryProvider -------------------------------------------------
 
@@ -66,14 +82,30 @@ class AgentMemoryProvider:
             display_name=display_name,
         )
 
+    def renew_backend_token(self) -> bool:
+        """Drop the cached client-credentials token so the next request gets a new one.
+
+        For when Agent Memory rejects a token this server still thought was
+        valid (revoked, or the clocks disagree). Returns ``False`` when there
+        is nothing to renew: an API key cannot be refreshed, so retrying would
+        only fail the same way.
+        """
+        if self._token_source is None:
+            return False
+        self._token_source.invalidate()
+        return True
+
     # --- ProviderLifecycle ---------------------------------------------------
 
     def close(self) -> None:
-        """Close the HTTP client."""
+        """Close the HTTP client and the token source."""
         with self._lock:
             client, self._client_instance = self._client_instance, None
+            source, self._token_source = self._token_source, None
         if client is not None:
             client.close()
+        if source is not None:
+            source.close()
 
     def get_configuration(
         self, ctx: Context
@@ -82,7 +114,14 @@ class AgentMemoryProvider:
         s = self._settings
         return {
             "agent_memory_url": s.get("agent_memory_url") or "Not set",
-            "agent_memory_token_configured": bool(s.get("agent_memory_token")),
+            "agent_memory_auth_mode": resolve_auth_mode(s) or "Not set",
+            "agent_memory_api_key_configured": bool(s.get("agent_memory_api_key")),
+            "agent_memory_token_url": s.get("agent_memory_token_url") or "Not set",
+            "agent_memory_client_id": s.get("agent_memory_client_id") or "Not set",
+            "agent_memory_client_secret_configured": bool(
+                s.get("agent_memory_client_secret")
+            ),
+            "agent_memory_audience": s.get("agent_memory_audience") or "Not set",
             "agent_memory_user_claim": self.user_claim,
             "agent_memory_jit_user_creation": bool(
                 s.get("agent_memory_jit_user_creation", False)
@@ -107,20 +146,38 @@ class AgentMemoryProvider:
             return self._client_instance
 
     def _connect(self) -> AgentMemoryClient:
+        """Build the client with this server's hop-2 credential.
+
+        Caller holds ``self._lock``. Startup has already rejected conflicting
+        or half-set credentials, so only "nothing configured" is left to
+        report here.
+        """
         from agentmemory import AgentMemoryClient  # noqa: PLC0415
 
         url = self._settings.get("agent_memory_url")
-        token = self._settings.get("agent_memory_token")
         if not url:
             raise AgentMemoryNotConfiguredError(
                 "No Agent Memory endpoint configured. Set CB_AGENT_MEMORY_URL."
             )
-        if not token:
+        mode = resolve_auth_mode(self._settings)
+        if mode is None:
             # Checked here, not left to the SDK: given no token, the SDK falls
             # back to the AGENTMEMORY_JWT_TOKEN environment variable, which
             # would let a stray credential in the environment be used instead
             # of failing closed.
             raise AgentMemoryNotConfiguredError(
-                "No Agent Memory credential configured. Set CB_AGENT_MEMORY_TOKEN."
+                "No Agent Memory credential configured. For managed Agent Memory "
+                "set CB_AGENT_MEMORY_API_KEY; for self-managed set "
+                "CB_AGENT_MEMORY_TOKEN_URL, CB_AGENT_MEMORY_CLIENT_ID and "
+                "CB_AGENT_MEMORY_CLIENT_SECRET."
             )
-        return AgentMemoryClient(base_url=url, token=token)
+        if mode == AUTH_MODE_API_KEY:
+            return AgentMemoryClient(
+                base_url=url, token=self._settings["agent_memory_api_key"]
+            )
+        self._token_source = ClusterTokenSource(
+            client_credentials_config(self._settings)
+        )
+        # The method, not a token: the SDK calls it on every request, and it
+        # returns the cached token until shortly before expiry (AM-P2).
+        return AgentMemoryClient(base_url=url, token=self._token_source.token)
