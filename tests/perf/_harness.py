@@ -21,7 +21,9 @@ from typing import Any
 
 from fastmcp import Client, Context, FastMCP
 from fastmcp.tools import FunctionTool
+from opentelemetry.metrics import Meter
 
+from cb_mcp.otel import METRICS
 from cb_mcp.servers.operational.constants import FASTMCP_SERVER_NAME
 from cb_mcp.servers.operational.spec import SPEC as OPERATIONAL_SPEC
 from cb_mcp.tool_registration import prepare_tools_for_registration
@@ -100,12 +102,17 @@ class StubClusterProvider:
 # --- Server construction ------------------------------------------------------
 
 
-def build_perf_server(provider: Any, *, read_only_mode: bool = False) -> FastMCP:
+def build_perf_server(
+    provider: Any, *, read_only_mode: bool = False, metrics_meter: Meter | None = None
+) -> FastMCP:
     """Mirror mcp_server.main's registration, minus logging/telemetry ping.
 
     Kept in sync by hand with the tool-gating and settings-assembly shape in
     ``src/cb_mcp/utils/cli_params.py`` (``gate_tools``/``build_settings``),
     which ``src/mcp_server.py`` calls; if that shape changes, update here too.
+
+    ``metrics_meter`` adds the per-call metrics middleware, built the way
+    ``build_app`` builds it; ``None`` leaves it out, which is the baseline.
     """
     final_tools, confirmation_names, disabled_names = prepare_tools_for_registration(
         OPERATIONAL_SPEC,
@@ -136,7 +143,21 @@ def build_perf_server(provider: Any, *, read_only_mode: bool = False) -> FastMCP
             # session; a live provider reconnects lazily on the next call.
             provider.close()
 
-    mcp = FastMCP(FASTMCP_SERVER_NAME, version=server_version(), lifespan=lifespan)
+    middleware = (
+        []
+        if metrics_meter is None
+        else [
+            metric.register(metric, metrics_meter, OPERATIONAL_SPEC)
+            for metric in METRICS
+            if metric.location == "middleware"
+        ]
+    )
+    mcp = FastMCP(
+        FASTMCP_SERVER_NAME,
+        version=server_version(),
+        lifespan=lifespan,
+        middleware=middleware,
+    )
     for tool in final_tools:
         mcp.add_tool(
             FunctionTool.from_function(

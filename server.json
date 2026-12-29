@@ -389,6 +389,48 @@
           "isSecret": false
         },
         {
+          "name": "CB_MCP_OTEL_ENABLED",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_HEADERS",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_MCP_OTEL_SERVICE_NAME",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_INTERVAL",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
           "name": "CB_MCP_EMBEDDING_MODEL_API_KEY",
           "description": "API key for the configured embedding provider. Not used by bedrock (uses the AWS credential chain / CB_MCP_EMBEDDING_MODEL_AWS_* instead).",
           "isRequired": false,
@@ -831,6 +873,54 @@
           "isRequired": false,
           "format": "boolean",
           "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-enabled",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-exporter-otlp-endpoint",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-exporter-otlp-headers",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "type": "named",
+          "name": "--otel-service-name",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-metric-export-interval",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-metric-export-timeout",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
         }
       ]
     },
@@ -1114,6 +1204,48 @@
           "description": "Audit events to suppress, as comma-separated numeric event ids (for example '61490,61492'), or a path to a file with one id per line. Ids are listed in the audit descriptor shipped with the package. Only filterable events can be suppressed: write and security events are always recorded, and an attempt to disable one is refused with a warning.",
           "isRequired": false,
           "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_ENABLED",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_HEADERS",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_MCP_OTEL_SERVICE_NAME",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_INTERVAL",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
           "isSecret": false
         },
         {
@@ -1517,6 +1649,54 @@
           "isRequired": false,
           "format": "boolean",
           "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-enabled",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-exporter-otlp-endpoint",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-exporter-otlp-headers",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "type": "named",
+          "name": "--otel-service-name",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-metric-export-interval",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-metric-export-timeout",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
         }
       ]
     },
@@ -1908,6 +2088,48 @@
           "isSecret": false
         },
         {
+          "name": "CB_MCP_OTEL_ENABLED",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_HEADERS",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_MCP_OTEL_SERVICE_NAME",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_INTERVAL",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
           "name": "CB_MCP_EMBEDDING_MODEL_API_KEY",
           "description": "API key for the configured embedding provider. Not used by bedrock (uses the AWS credential chain / CB_MCP_EMBEDDING_MODEL_AWS_* instead).",
           "isRequired": false,
@@ -2232,6 +2454,48 @@
           "description": "Audit events to suppress, as comma-separated numeric event ids (for example '61490,61492'), or a path to a file with one id per line. Ids are listed in the audit descriptor shipped with the package. Only filterable events can be suppressed: write and security events are always recorded, and an attempt to disable one is refused with a warning.",
           "isRequired": false,
           "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_ENABLED",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_HEADERS",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_MCP_OTEL_SERVICE_NAME",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_INTERVAL",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
           "isSecret": false
         },
         {

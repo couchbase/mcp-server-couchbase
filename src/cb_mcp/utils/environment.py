@@ -23,6 +23,7 @@ import sys
 from collections.abc import Mapping
 from importlib.metadata import PackageNotFoundError, version
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from .constants import LOGGER_NAMESPACE
 from .logging import get_resolved_logging_config
@@ -82,6 +83,13 @@ _SAFE_SETTINGS_KEYS = (
     "oauth_mcp_base_url",
     "oauth_scope_read_label",
     "oauth_scope_write_label",
+    # OpenTelemetry metrics. The endpoint is a collector address, not a
+    # credential; the headers (usually an API key) are presence-only below.
+    "otel_enabled",
+    "otel_exporter_otlp_endpoint",
+    "otel_service_name",
+    "otel_metric_export_interval",
+    "otel_metric_export_timeout",
 )
 
 # Settings whose presence is diagnostically useful but whose values are
@@ -92,6 +100,7 @@ _SAFE_SETTINGS_KEYS = (
 _PRESENCE_ONLY_KEYS = (
     "password",
     "ca_cert_path",
+    "otel_exporter_otlp_headers",
 )
 
 
@@ -134,7 +143,35 @@ def _redacted_settings(
             redacted[key] = value
     for key in presence_only_keys_for(spec):
         redacted[f"{key}_configured"] = bool(server_settings.get(key))
+    # The OTLP endpoint may carry credentials (https://user:secret@host), which
+    # the exporter accepts as basic auth.
+    endpoint = redacted.get("otel_exporter_otlp_endpoint")
+    if endpoint:
+        parts = urlsplit(endpoint)
+        if parts.username is not None or parts.password is not None:
+            host = parts.netloc.rpartition("@")[2]
+            redacted["otel_exporter_otlp_endpoint"] = parts._replace(
+                netloc=f"***@{host}"
+            ).geturl()
     return redacted
+
+
+def otel_report(server_settings: Mapping[str, Any]) -> dict[str, Any]:
+    """The OpenTelemetry metrics configuration, safe to report.
+
+    What the ``CB_MCP_OTEL_*`` settings say, taken from the same projection the
+    environment record uses, so the headers (usually an API key) can only ever
+    appear as ``otel_exporter_otlp_headers_configured``. A ``None`` means the
+    setting was not given and the standard ``OTEL_*`` variable or the SDK default
+    applies. Used by the status tool and the audit configuration record.
+    """
+    report = {
+        key: value
+        for key, value in _redacted_settings(server_settings).items()
+        if key.startswith("otel_")
+    }
+    report["otel_enabled"] = bool(report["otel_enabled"])
+    return report
 
 
 def log_environment_info(
