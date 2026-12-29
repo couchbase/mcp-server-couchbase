@@ -35,6 +35,7 @@ from ..utils.context import (
     get_server_id,
     get_server_name,
 )
+from ..utils.environment import otel_report
 from ..version import server_version
 
 
@@ -72,6 +73,10 @@ def get_server_configuration_status(ctx: Context) -> dict[str, Any]:
         "allowed_origins": settings.get("allowed_origins", []),
         # Empty means no host restriction beyond FastMCP's default.
         "allowed_hosts": settings.get("allowed_hosts", []),
+        # OpenTelemetry metrics: the CB_MCP_OTEL_* settings. Headers appear only
+        # as a configured flag. A None is a setting not given, so the standard
+        # OTEL_* variable or the SDK default applies.
+        **otel_report(settings),
     }
 
     connection_status = {

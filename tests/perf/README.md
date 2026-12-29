@@ -15,6 +15,7 @@ CB_MCP_PERF=1 CB_MCP_PERF_ASSERT=1 pytest tests/perf -s   # also enforce thresho
 | `test_dispatch_overhead.py` | stubbed | per-call framework cost at c1, per tool |
 | `test_concurrency_scaling.py` | stubbed | p50 growth from c1 → c100 (event-loop contention) |
 | `test_live_cluster.py` | real | same calls with Couchbase behind them; the delta vs. the stub tier is the real DB cost |
+| `test_otel_overhead.py` | stubbed | per-call cost of the OpenTelemetry metrics middleware: no middleware vs. registered with metrics off vs. recording into an SDK provider |
 
 The stub tiers run anywhere in seconds. The live tier needs
 `CB_CONNECTION_STRING` / `CB_USERNAME` / `CB_PASSWORD` / `CB_MCP_TEST_BUCKET`

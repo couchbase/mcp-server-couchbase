@@ -28,6 +28,7 @@ from cb_mcp.cluster_auth import (
     TokenExchangeSource,
     cluster_username,
 )
+from cb_mcp.otel.metrics.connection_setup import register_connection_setup
 from cb_mcp.servers.operational.constants import OPERATIONAL_LOGGER_NAMESPACE
 from cb_mcp.utils.constants import (
     CLUSTER_JWT_CONNECTION_IDLE_TIMEOUT_SECONDS,
@@ -66,6 +67,7 @@ class JwtOperationalClusterProvider:
         self._cluster: Cluster | None = None
         self._applied_token: str | None = None
         self._lock = threading.Lock()
+        self._setup_duration = register_connection_setup()
 
     def get_cluster(self, ctx: Context) -> Cluster:
         """Return the shared cluster, connecting or re-authenticating as needed."""
@@ -73,6 +75,7 @@ class JwtOperationalClusterProvider:
         # crossing a renewal boundary cannot apply their tokens out of order.
         # ClusterTokenSource never calls back into this provider, so the nested
         # lock cannot deadlock.
+        get_cluster_started = time.perf_counter()
         with self._lock:
             token = self._token_source.token()
             if self._cluster is None:
@@ -81,6 +84,7 @@ class JwtOperationalClusterProvider:
                     token,
                     self._settings.get("ca_cert_path"),
                 )
+                self._setup_duration.record(time.perf_counter() - get_cluster_started)
                 self._applied_token = token
             elif token != self._applied_token:
                 self._cluster.set_authenticator(JwtAuthenticator(token))
@@ -204,6 +208,7 @@ class TokenExchangeOperationalClusterProvider:
         self._idle_timeout = idle_timeout
         self._max_connections = max_connections
         self._last_sweep = 0.0
+        self._setup_duration = register_connection_setup()
 
     def get_cluster(self, ctx: Context) -> Cluster:
         """Return the caller's cluster, connecting or re-authenticating as needed.
@@ -213,6 +218,7 @@ class TokenExchangeOperationalClusterProvider:
         fetching apply its older token over a newer one another call had just
         applied.
         """
+        get_cluster_started = time.perf_counter()
         access, subject, key = self._caller()
         now = time.time()
         self._sweep(now, caller=key)
@@ -225,6 +231,7 @@ class TokenExchangeOperationalClusterProvider:
                     token,
                     self._settings.get("ca_cert_path"),
                 )
+                self._setup_duration.record(time.perf_counter() - get_cluster_started)
                 with self._guard:
                     self._clusters[key] = _UserCluster(cluster, token, now)
                 logger.info("Opened cluster connection for subject=%s", subject)

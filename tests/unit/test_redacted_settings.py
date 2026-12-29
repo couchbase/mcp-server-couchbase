@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 
 from cb_mcp.servers.operational.spec import SPEC
-from cb_mcp.utils.environment import _redacted_settings
+from cb_mcp.utils.environment import _redacted_settings, otel_report
 
 
 def test_safe_keys_pass_through_verbatim():
@@ -91,6 +91,12 @@ def test_secret_paths_redacted_to_presence_booleans():
         "embedding_model": None,
         "embedding_endpoint": None,
         "embedding_aws_region": None,
+        # OpenTelemetry metrics: safe keys absent in input → None
+        "otel_enabled": None,
+        "otel_exporter_otlp_endpoint": None,
+        "otel_service_name": None,
+        "otel_metric_export_interval": None,
+        "otel_metric_export_timeout": None,
         # presence-only keys: values redacted to booleans
         "password_configured": True,
         "ca_cert_path_configured": True,
@@ -100,6 +106,7 @@ def test_secret_paths_redacted_to_presence_booleans():
         "embedding_api_key_configured": False,
         "embedding_aws_access_key_id_configured": False,
         "embedding_aws_secret_access_key_configured": False,
+        "otel_exporter_otlp_headers_configured": False,
     }
 
 
@@ -191,3 +198,34 @@ def test_secrets_never_appear_in_serialised_output():
     serialised = json.dumps(out, default=str)
     for value in secrets.values():
         assert value not in serialised, f"value leaked into output: {value!r}"
+
+
+def test_otel_report_covers_the_metrics_settings_and_never_the_headers():
+    report = otel_report(
+        {
+            "otel_enabled": True,
+            "otel_exporter_otlp_headers": "authorization=Bearer s3cr3t",
+            "username": "not-a-metrics-setting",
+        }
+    )
+
+    assert report == {
+        "otel_enabled": True,
+        "otel_exporter_otlp_endpoint": None,
+        "otel_service_name": None,
+        "otel_metric_export_interval": None,
+        "otel_metric_export_timeout": None,
+        "otel_exporter_otlp_headers_configured": True,
+    }
+    assert otel_report({})["otel_enabled"] is False
+
+
+def test_endpoint_credentials_are_masked():
+    report = otel_report(
+        {
+            "otel_enabled": True,
+            "otel_exporter_otlp_endpoint": "https://user:s3cret@collector:4318",
+        }
+    )
+    assert report["otel_exporter_otlp_endpoint"] == "https://***@collector:4318"
+    assert "s3cret" not in str(report)
