@@ -11,8 +11,11 @@ own, so before the first read or write for a user this module checks, in order:
    gated by JIT: the PRD's JIT switch is about creating *users*, and session
    ``"0"`` is this server's own bookkeeping for a user that already exists.
 
-The provider remembers which users have been through this, so it runs once per
-user rather than on every call (AM-P2's spirit: no extra round trips per call).
+This runs on every call; see the provider's docstring for why there is no
+cache.
+
+A user created just-in-time is recorded as the core ``user provisioned`` audit
+event (AM-O3), so the creation rate can be reported and stray users traced.
 
 Both creates tolerate a ``ConflictError``: two first calls for the same user
 can race, and whichever loses simply fetches what the winner created.
@@ -27,10 +30,14 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING
 
+from ...audit import AuditEvent, get_audit_logger, resolve_real_userid
+from ...audit.record import OUTCOME_SUCCESS
+from ...audit.state import get_cid
 from ...servers.agent_memory.constants import (
     AGENT_MEMORY_LOGGER_NAMESPACE,
     DEFAULT_SESSION_ID,
 )
+from ...utils.constants import STREAMABLE_HTTP_TRANSPORT
 from .errors import AgentMemoryUserNotFoundError
 
 if TYPE_CHECKING:
@@ -78,6 +85,7 @@ def _ensure_user(
     try:
         user = client.create_user(user_id, name=display_name or user_id)
         logger.info("Created Agent Memory user %r (just-in-time)", user_id)
+        _audit_user_provisioned(user_id)
         return user
     except ConflictError:
         # Another call created it between our get and our create.
@@ -102,3 +110,29 @@ def _ensure_session(user: UserResource, session_id: str) -> SessionResource:
         return session
     except ConflictError:
         return user.get_session(session_id)
+
+
+def _audit_user_provisioned(user_id: str) -> None:
+    """Record a just-in-time user creation (AM-O3).
+
+    Only for a user this call created: a ``ConflictError`` means another call
+    created it, and that call records it. ``user_id`` is in the payload as well
+    as in ``real_userid``: with a configured claim other than ``sub`` the two
+    can differ, and the Agent Memory id is the one a reviewer looks up there.
+    Auditing must never break a call, so any failure here is only logged.
+    """
+    try:
+        audit = get_audit_logger()
+        if not audit.active:
+            return
+        audit.emit_event(
+            AuditEvent.USER_PROVISIONED,
+            outcome=OUTCOME_SUCCESS,
+            # Agent Memory only runs over Streamable HTTP with OAuth.
+            real_userid=resolve_real_userid(STREAMABLE_HTTP_TRANSPORT),
+            cid=get_cid(),
+            service_package="agent_memory",
+            backend_user_id=user_id,
+        )
+    except Exception:
+        logger.debug("Could not record the user-provisioned audit event", exc_info=True)

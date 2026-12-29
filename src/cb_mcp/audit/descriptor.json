@@ -60,6 +60,14 @@
       "filterable": false
     },
     {
+      "id": 57392,
+      "name": "user provisioned",
+      "description": "A backend user was created just-in-time for the authenticated caller on their first call",
+      "category": "provisioning",
+      "default_enabled": true,
+      "filterable": false
+    },
+    {
       "id": 57488,
       "name": "write blocked (read-only mode)",
       "description": "A SQL++ statement modifying data or structure was refused because CB_MCP_READ_ONLY_MODE is enabled",

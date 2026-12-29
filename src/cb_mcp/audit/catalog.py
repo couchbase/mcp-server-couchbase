@@ -353,6 +353,16 @@ class AuditEvent(Enum):
         False,
     )
 
+    # -- Core: provisioning (57392-57407) ---------------------------------
+    USER_PROVISIONED = (
+        CORE_BLOCK + 48,
+        "user provisioned",
+        "A backend user was created just-in-time for the authenticated caller "
+        "on their first call",
+        "provisioning",
+        False,
+    )
+
     # -- Core: guardrail (57488-57503) ------------------------------------
     WRITE_BLOCKED_READ_ONLY = (
         CORE_BLOCK + 144,

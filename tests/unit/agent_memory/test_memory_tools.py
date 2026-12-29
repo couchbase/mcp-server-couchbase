@@ -280,6 +280,67 @@ def test_missing_user_with_jit_on_creates_user_and_session_0(wire):
     assert client.users["carol"].sessions["0"].added == [["x"]]
 
 
+class FakeAudit:
+    """Stands in for the audit logger: records what would be emitted."""
+
+    active = True
+
+    def __init__(self):
+        self.events = []
+
+    def emit_event(self, event, **fields):
+        self.events.append((event, fields))
+
+
+@pytest.fixture
+def audit(monkeypatch):
+    fake = FakeAudit()
+    monkeypatch.setattr(
+        "cb_mcp.utils.agent_memory.sessions.get_audit_logger", lambda: fake
+    )
+    return fake
+
+
+def test_jit_creation_is_audited_as_user_provisioned(wire, audit):
+    """AM-O3: a just-in-time creation is its own audit event."""
+    from cb_mcp.audit import AuditEvent  # noqa: PLC0415
+
+    client = FakeClient()
+    wire(make_provider(client, agent_memory_jit_user_creation=True), {"sub": "carol"})
+
+    add_memory(CTX, ["x"])
+
+    [(event, fields)] = audit.events
+    assert event is AuditEvent.USER_PROVISIONED
+    assert fields["outcome"] == "success"
+    assert fields["backend_user_id"] == "carol"
+    assert fields["service_package"] == "agent_memory"
+
+
+def test_no_user_provisioned_event_when_nothing_was_created(wire, audit):
+    """Existing user, JIT off refusal, or a lost creation race: no event."""
+    client = FakeClient()
+    client.add_user("alice")
+    wire(make_provider(client, agent_memory_jit_user_creation=True), {"sub": "alice"})
+    add_memory(CTX, ["x"])
+
+    wire(make_provider(FakeClient()), {"sub": "carol"})  # JIT off
+    add_memory(CTX, ["x"])
+
+    assert audit.events == []
+
+
+def test_an_audit_failure_never_breaks_the_call(wire, monkeypatch):
+    def broken():
+        raise RuntimeError("audit sink down")
+
+    monkeypatch.setattr("cb_mcp.utils.agent_memory.sessions.get_audit_logger", broken)
+    client = FakeClient()
+    wire(make_provider(client, agent_memory_jit_user_creation=True), {"sub": "carol"})
+
+    assert add_memory(CTX, ["x"])["success"] is True
+
+
 def test_existing_user_without_session_0_gets_one_even_with_jit_off(wire):
     """JIT governs creating users; session 0 is this server's own bookkeeping."""
     client = FakeClient()
@@ -481,6 +542,22 @@ def test_self_managed_presents_a_renewing_client_credentials_token(monkeypatch):
     assert "cc-secret" not in repr(source.config)  # AM-S4
     provider.close()
     assert source.closed
+
+
+@pytest.mark.parametrize(
+    ("settings", "expected"),
+    [
+        ({"agent_memory_api_key": "am-key-7f3"}, "api-key"),  # never the key
+        (CC, "mcp-server"),  # the client id
+        ({}, None),  # nothing configured
+    ],
+)
+def test_audit_records_the_hop_2_identity_not_the_secret(settings, expected):
+    """Fills the audit ``cb_userid`` like the operational server's cluster user."""
+    provider = AgentMemoryProvider(
+        settings={"agent_memory_url": "http://am", **settings}
+    )
+    assert provider.audit_cluster_userid() == expected
 
 
 def test_a_401_renews_the_token_and_retries_once(wire):

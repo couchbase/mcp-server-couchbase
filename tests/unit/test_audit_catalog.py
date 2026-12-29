@@ -68,6 +68,7 @@ def test_category_order_is_the_wire_contract():
         (AuditEvent.SESSION_INITIALIZED, 57360, "session initialized"),
         (AuditEvent.TOKEN_REJECTED, 57376, "token rejected"),
         (AuditEvent.SCOPE_CHECK_DENIED, 57377, "scope check denied"),
+        (AuditEvent.USER_PROVISIONED, 57392, "user provisioned"),
         (
             AuditEvent.WRITE_BLOCKED_READ_ONLY,
             57488,

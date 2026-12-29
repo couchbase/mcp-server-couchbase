@@ -63,3 +63,7 @@ AUTH_MODE_API_KEY = "api_key"
 #: Self-managed Agent Memory: this server is an OAuth client and gets its own
 #: access token with the client-credentials grant, renewed before it expires.
 AUTH_MODE_CLIENT_CREDENTIALS = "client_credentials"
+
+#: What audit records show as the hop-2 identity (``cb_userid``) when the
+#: server uses an API key: a fixed label, because the key is a secret.
+AUDIT_API_KEY_IDENTITY = "api-key"

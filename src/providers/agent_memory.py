@@ -34,6 +34,7 @@ from fastmcp import Context
 
 from cb_mcp.cluster_auth import ClusterTokenSource
 from cb_mcp.servers.agent_memory.constants import (
+    AUDIT_API_KEY_IDENTITY,
     AUTH_MODE_API_KEY,
     DEFAULT_USER_CLAIM,
 )
@@ -81,6 +82,25 @@ class AgentMemoryProvider:
             ),
             display_name=display_name,
         )
+
+    def audit_cluster_userid(self) -> str | None:
+        """The hop-2 identity every call runs as, for the audit ``cb_userid``.
+
+        The counterpart of the operational server's cluster user: the client
+        id for client credentials (self-managed), or the fixed label
+        ``"api-key"`` for an API key (managed), never the key itself. ``None``
+        when no credential is configured. Reads settings only: no network call,
+        never raises. See ``cb_mcp.audit.middleware.AUDIT_CLUSTER_USERID_CAPABILITY``.
+        """
+        try:
+            mode = resolve_auth_mode(self._settings)
+        except Exception:
+            return None
+        if mode == AUTH_MODE_API_KEY:
+            return AUDIT_API_KEY_IDENTITY
+        if mode is None:
+            return None
+        return self._settings.get("agent_memory_client_id") or None
 
     def renew_backend_token(self) -> bool:
         """Drop the cached client-credentials token so the next request gets a new one.
