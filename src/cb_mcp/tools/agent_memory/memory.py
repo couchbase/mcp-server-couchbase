@@ -9,8 +9,10 @@ decisions"):
   to put it in.
 * The session is always ``"0"`` (AM-F4). Writes go there, and search covers
   every session of the user (AM-F5), so nothing about sessions is left to the
-  model. A search creates no session: it goes through one the user already
-  has, and finds nothing for a user who has none.
+  model. A search creates nothing: it goes through a session the user already
+  has, and finds nothing for a user with no session. Only ``add_memory``
+  creates a missing user (with JIT on); see ``sessions.py`` for what a search
+  does instead.
 
 Errors follow the operational server's conventions:
 
@@ -99,7 +101,7 @@ def search_memory(
             ),
         )
         if result is None:
-            logger.info("Memory search skipped: the user has no sessions yet")
+            logger.info("Memory search skipped: the user has no memories yet")
             return []
         blocks = result.memory_blocks[:limit]
         logger.info(f"Memory search returned {len(blocks)} result(s)")

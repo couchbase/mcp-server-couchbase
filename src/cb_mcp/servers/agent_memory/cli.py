@@ -36,8 +36,9 @@ agent_memory_credential_options = compose(
         help="Agent Memory endpoint URL, e.g. http://localhost:8000 for a "
         "self-managed server or the https:// endpoint of a Capella-managed one.",
     ),
-    # Hop 2 credential. Set exactly one of: the API key (managed), or the four
-    # client-credential settings (self-managed). See
+    # Hop 2 credential. Set exactly one of: the API key (managed), or the
+    # client-credential settings (self-managed: token URL, client id and
+    # secret, plus an optional audience and scope). See
     # cb_mcp.utils.agent_memory.backend_auth for the rules.
     click.option(
         "--agent-memory-api-key",
@@ -98,8 +99,11 @@ agent_memory_credential_options = compose(
         type=bool,
         default=False,
         show_default=True,
-        help="Create the caller's user in Agent Memory on first use. When False, "
-        "a caller with no Agent Memory user gets a user-not-found error.",
+        help="Create the caller's user in Agent Memory on their first "
+        "add_memory call. search_memory never creates a user: for one that does "
+        "not exist it returns no results when this is True and read-only mode is "
+        "off, and a user-not-found error otherwise. When False, an administrator "
+        "must create each user beforehand.",
     ),
 )
 

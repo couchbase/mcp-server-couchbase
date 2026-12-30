@@ -11,13 +11,24 @@ order:
    gated by JIT: the PRD's JIT switch is about creating *users*, and session
    ``"0"`` is this server's own bookkeeping for a user that already exists.
 
-A search (``find_search_session``) creates no session. It searches every
-session of the user anyway (``session_ids="all"``), and the SDK only needs one
-of them to send the request through, so it uses an existing one: ``"0"`` when
-the user has it, otherwise any other. A user with no session at all has
-nothing to search. Creating session ``"0"`` here would be a write on a read
-path: a read-only Agent Memory credential would refuse it, failing a search
-for a user whose memories sit in other sessions.
+A search (``find_search_session``) creates nothing: not the user, even with
+JIT on, and not a session. Only ``add_memory`` provisions. For a user who does
+not exist:
+
+* JIT off: ``AgentMemoryUserNotFoundError``; an administrator has to create
+  the user.
+* JIT on, read-only mode: ``AgentMemoryUserNotFoundError`` too. The server has
+  no ``add_memory`` tool, so it can never create the user itself.
+* JIT on, read-write: no result. Nothing is wrong: the user has no memories
+  yet, and is created on their first ``add_memory``.
+
+For a user who exists, the search goes through one of their existing sessions:
+it covers every session anyway (``session_ids="all"``), and the SDK only needs
+one to send the request through. ``"0"`` is preferred; any other will do. A
+user with no session at all has nothing to search. Creating session ``"0"``
+here would be a write on a read path: a read-only Agent Memory credential
+would refuse it, failing a search for a user whose memories sit in other
+sessions.
 
 This runs on every call; see the provider's docstring for why there is no
 cache.
@@ -76,19 +87,25 @@ def find_search_session(
     user_id: str,
     *,
     jit_user_creation: bool,
-    display_name: str | None = None,
+    read_only_mode: bool,
 ) -> SessionResource | None:
-    """An existing session of the user to search through, or ``None`` if they have none.
+    """An existing session of the user to search through, or ``None``.
 
-    Prefers ``"0"``. Creates no session; the user is still looked up, and
-    created when JIT is on, exactly as for a write.
+    ``None`` means there is nothing to search: the user has no session, or
+    does not exist yet and will be created by their first ``add_memory``
+    (JIT on, read-write). Creates nothing. Prefers session ``"0"``.
     """
-    user = _ensure_user(
-        client,
-        user_id,
-        jit_user_creation=jit_user_creation,
-        display_name=display_name,
-    )
+    from agentmemory import NotFoundError  # noqa: PLC0415
+
+    try:
+        user = client.get_user(user_id)
+    except NotFoundError:
+        if jit_user_creation and not read_only_mode:
+            return None
+        raise AgentMemoryUserNotFoundError(
+            _user_not_found_message(user_id, jit_user_creation=jit_user_creation)
+        ) from None
+
     session_ids = _session_ids(user)
     if not session_ids:
         return None
@@ -122,9 +139,7 @@ def _ensure_user(
     except NotFoundError:
         if not jit_user_creation:
             raise AgentMemoryUserNotFoundError(
-                f"User {user_id!r} does not exist in Agent Memory, and just-in-time "
-                "user creation is off. Ask an administrator to create the user, or "
-                "set CB_AGENT_MEMORY_JIT_USER_CREATION=true."
+                _user_not_found_message(user_id, jit_user_creation=False)
             ) from None
 
     try:
@@ -155,6 +170,24 @@ def _ensure_session(user: UserResource, session_id: str) -> SessionResource:
         return session
     except ConflictError:
         return user.get_session(session_id)
+
+
+def _user_not_found_message(user_id: str, *, jit_user_creation: bool) -> str:
+    """Why the user is missing and who can fix it, for the caller."""
+    if not jit_user_creation:
+        return (
+            f"User {user_id!r} does not exist in Agent Memory, and just-in-time "
+            "user creation is off. Ask an administrator to create the user, or "
+            "set CB_AGENT_MEMORY_JIT_USER_CREATION=true."
+        )
+    # JIT on, so only read-only mode stopped it: there is no add_memory here.
+    return (
+        f"User {user_id!r} does not exist in Agent Memory. Just-in-time user "
+        "creation is on, but this server is in read-only mode, so it has no "
+        "add_memory tool to create the user with. Ask an administrator to "
+        "create the user, or add a memory through a server with read-only mode "
+        "off."
+    )
 
 
 def _audit_user_provisioned(user_id: str) -> None:

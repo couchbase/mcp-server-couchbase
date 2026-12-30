@@ -630,11 +630,11 @@ If the roles are not in Keycloak's `realm_access.roles` claim, point Agent Memor
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `CB_AGENT_MEMORY_USER_CLAIM` | `sub` | The access-token claim whose value is used, as is, as the Agent Memory `user_id`. |
-| `CB_AGENT_MEMORY_JIT_USER_CREATION` | `false` | Create the user in Agent Memory on first use. When `false`, an administrator must create each user beforehand with that exact `user_id`; a caller with no user gets a user-not-found error. |
+| `CB_AGENT_MEMORY_JIT_USER_CREATION` | `false` | Create the user in Agent Memory on their first `add_memory` call. `search_memory` never creates a user: for one that does not exist it returns no results when this is `true` and read-only mode is off, and a user-not-found error otherwise (with read-only mode on there is no `add_memory` to create the user). When `false`, an administrator must create each user beforehand with that exact `user_id`. |
 
 - It accepts the shared options (logging, auditing, disabling tools) from [Common Configuration](#common-configuration), listens on port `8002` and logs to `mcp_server_agent_memory.log`.
 - The Agent Memory SDK (`couchbase-agent-memory`) needs **Python 3.12 or newer**. On Python 3.11 the SDK is not installed. The operational and Operational Insights servers still run on 3.11.
-- Its audit events use their own block, `0x11000` (69632). Each tool-call record's `cb_userid` is the server's own Agent Memory identity: the client id (self-managed) or `api-key` (managed), never the key. A user created just-in-time is recorded as a `user provisioned` (57392) event with the Agent Memory `backend_user_id`. See [Auditing](#auditing).
+- Its audit events use their own block, `0x11000` (69632). Each tool-call record's `cb_userid` is the server's own Agent Memory identity: the client id (self-managed) or `api-key` (managed), never the key. A user created just-in-time (by `add_memory`) is recorded as a `user provisioned` (57392) event with the Agent Memory `backend_user_id`. See [Auditing](#auditing).
 
 ## Common Configuration
 

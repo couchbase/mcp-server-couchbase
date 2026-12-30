@@ -275,14 +275,64 @@ def test_search_for_a_missing_user_with_jit_off_raises_our_error(wire):
         search_memory(CTX, "x")
 
 
-def test_search_with_jit_on_creates_the_user_but_no_session(wire):
-    """JIT still applies to the user on a search; the new user has nothing yet."""
+def test_search_never_creates_a_user_read_write_jit_on_returns_nothing(wire, audit):
+    """JIT on, read-write: nothing is wrong, the user just has no memories yet.
+
+    Their first add_memory creates them; the search creates nothing.
+    """
     client = FakeClient()
-    wire(make_provider(client, agent_memory_jit_user_creation=True), {"sub": "carol"})
+    wire(
+        make_provider(
+            client, agent_memory_jit_user_creation=True, read_only_mode=False
+        ),
+        {"sub": "carol"},
+    )
 
     assert search_memory(CTX, "x") == []
+    assert client.created_users == []
+    assert "carol" not in client.users
+    assert audit.events == []
+
+
+def test_search_read_only_jit_on_missing_user_errors_and_creates_nothing(wire):
+    """JIT on, read-only: there is no add_memory, so the user can never be
+    created here. Say so, rather than return an empty result forever."""
+    client = FakeClient()
+    wire(
+        make_provider(client, agent_memory_jit_user_creation=True, read_only_mode=True),
+        {"sub": "carol"},
+    )
+
+    with pytest.raises(AgentMemoryUserNotFoundError, match="read-only mode") as e:
+        search_memory(CTX, "x")
+    assert "carol" in str(e.value)
+    assert client.created_users == []
+
+
+def test_search_jit_off_missing_user_errors_in_either_mode(wire):
+    for read_only in (True, False):
+        client = FakeClient()
+        wire(make_provider(client, read_only_mode=read_only), {"sub": "carol"})
+        with pytest.raises(AgentMemoryUserNotFoundError, match="creation is off"):
+            search_memory(CTX, "x")
+        assert client.created_users == []
+
+
+def test_add_memory_still_creates_the_user_after_a_search_found_nothing(wire):
+    """The read-write JIT flow end to end: search finds nothing, the first
+    add creates the user and session 0, and the next search finds it."""
+    client = FakeClient()
+    wire(
+        make_provider(
+            client, agent_memory_jit_user_creation=True, read_only_mode=False
+        ),
+        {"sub": "carol"},
+    )
+
+    assert search_memory(CTX, "x") == []
+    assert add_memory(CTX, ["likes teal"])["success"] is True
     assert client.created_users == [("carol", "carol")]
-    assert client.users["carol"].sessions == {}
+    assert search_memory(CTX, "x")
 
 
 def test_missing_user_with_jit_on_creates_user_and_session_0(wire):

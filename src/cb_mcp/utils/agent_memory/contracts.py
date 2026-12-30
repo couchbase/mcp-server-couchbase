@@ -28,16 +28,15 @@ class AgentMemoryProvider(ProviderLifecycle, Protocol):
         self, user_id: str, *, display_name: str | None = None
     ) -> SessionResource:
         """The user's session ``"0"``, checked (and created if missing) on every call."""
-        ...
 
-    def search_session(
-        self, user_id: str, *, display_name: str | None = None
-    ) -> SessionResource | None:
+    def search_session(self, user_id: str) -> SessionResource | None:
         """An existing session to search through (``"0"`` preferred), or ``None``.
 
-        Never creates a session: a search must not need write access.
+        Creates nothing, not even the user with JIT on: a search must not need
+        write access. ``None`` means there is nothing to search; a missing user
+        raises ``AgentMemoryUserNotFoundError`` unless JIT is on and the server
+        is read-write, where their first ``add_memory`` creates them.
         """
-        ...
 
     def renew_backend_token(self) -> bool:
         """Drop this server's cached Agent Memory access token.
@@ -45,4 +44,3 @@ class AgentMemoryProvider(ProviderLifecycle, Protocol):
         The next request then gets a new one. Returns ``False`` when the
         credential cannot be renewed (an API key).
         """
-        ...

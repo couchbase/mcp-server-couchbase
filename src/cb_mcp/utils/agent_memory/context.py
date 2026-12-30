@@ -56,12 +56,11 @@ def get_caller_session(ctx: Context) -> CallerSession:
 def get_caller_search_session(ctx: Context) -> SessionResource | None:
     """An existing session of the calling user to search through, or ``None``.
 
-    Unlike ``get_caller_session`` it creates no session, so a search needs no
-    write access to Agent Memory.
+    Unlike ``get_caller_session`` it creates nothing, neither the user nor a
+    session, so a search needs no write access to Agent Memory.
     """
     provider = get_agent_memory_provider(ctx)
-    user_id = current_user_id(provider.user_claim)
-    return provider.search_session(user_id, display_name=_display_name())
+    return provider.search_session(current_user_id(provider.user_claim))
 
 
 def _display_name() -> str | None:

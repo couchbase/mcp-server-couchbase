@@ -26,7 +26,11 @@ class MissingCallerIdentityError(AgentMemoryToolError):
 
 
 class AgentMemoryUserNotFoundError(AgentMemoryToolError):
-    """The caller has no Agent Memory user, and JIT user creation is off (AM-F7)."""
+    """The caller has no Agent Memory user, and this call may not create one (AM-F7).
+
+    Either JIT user creation is off, or the call is a search on a read-only
+    server: only ``add_memory`` creates users, and read-only mode hides it.
+    """
 
 
 class AgentMemoryNotConfiguredError(AgentMemoryToolError):

@@ -1768,7 +1768,7 @@
         },
         {
           "name": "CB_AGENT_MEMORY_JIT_USER_CREATION",
-          "description": "Create the caller's user in Agent Memory on first use. When false (the default), a caller with no Agent Memory user gets a user-not-found error.",
+          "description": "Create the caller's user in Agent Memory on their first add_memory call. search_memory never creates a user: for one that does not exist it returns no results when this is true and read-only mode is off, and a user-not-found error otherwise. When false (the default), an administrator must create each user beforehand.",
           "isRequired": false,
           "format": "boolean",
           "isSecret": false,
@@ -2160,7 +2160,7 @@
         {
           "type": "named",
           "name": "--agent-memory-jit-user-creation",
-          "description": "Create the caller's user in Agent Memory on first use. When false (the default), a caller with no Agent Memory user gets a user-not-found error.",
+          "description": "Create the caller's user in Agent Memory on their first add_memory call. search_memory never creates a user: for one that does not exist it returns no results when this is true and read-only mode is off, and a user-not-found error otherwise. When false (the default), an administrator must create each user beforehand.",
           "isRequired": false,
           "format": "boolean",
           "isSecret": false,
@@ -3430,7 +3430,7 @@
         },
         {
           "name": "CB_AGENT_MEMORY_JIT_USER_CREATION",
-          "description": "Create the caller's user in Agent Memory on first use. When false (the default), a caller with no Agent Memory user gets a user-not-found error.",
+          "description": "Create the caller's user in Agent Memory on their first add_memory call. search_memory never creates a user: for one that does not exist it returns no results when this is true and read-only mode is off, and a user-not-found error otherwise. When false (the default), an administrator must create each user beforehand.",
           "isRequired": false,
           "format": "boolean",
           "isSecret": false,

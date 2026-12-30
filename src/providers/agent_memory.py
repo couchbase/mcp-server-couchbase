@@ -84,14 +84,14 @@ class AgentMemoryProvider:
             display_name=display_name,
         )
 
-    def search_session(
-        self, user_id: str, *, display_name: str | None = None
-    ) -> SessionResource | None:
+    def search_session(self, user_id: str) -> SessionResource | None:
         return find_search_session(
             self._client(),
             user_id,
             jit_user_creation=self._jit_user_creation,
-            display_name=display_name,
+            # The server-level flag, which the core puts in every provider's
+            # settings. Missing means read-only, the server's own default.
+            read_only_mode=bool(self._settings.get("read_only_mode", True)),
         )
 
     @property
