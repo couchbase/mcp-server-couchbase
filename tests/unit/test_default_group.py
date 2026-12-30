@@ -21,6 +21,7 @@ from unittest.mock import MagicMock, patch
 import click
 import couchbase
 import pytest
+from _all_specs import AGENT_MEMORY_STARTUP_ARGS
 from click.shell_completion import ShellComplete
 from click.testing import CliRunner
 
@@ -137,7 +138,7 @@ class TestExplicitSubcommand:
 
     def test_explicit_agent_memory(self):
         result, lifespan, _, fastmcp_name = _invoke(
-            ["agent-memory", "--transport", "http"]
+            ["agent-memory", *AGENT_MEMORY_STARTUP_ARGS]
         )
         assert result.exit_code == 0, result.output
         assert _settings_from(lifespan)["transport"] == "http"

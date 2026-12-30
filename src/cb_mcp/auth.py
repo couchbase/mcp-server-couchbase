@@ -461,3 +461,38 @@ def resolve_oauth(
         scope_write=scope_write,
         resource_name=resource_name,
     )
+
+
+def require_authenticated_callers(
+    *,
+    server_name: str,
+    transport: str,
+    oauth_enabled: bool,
+) -> None:
+    """Refuse to start a server whose tools need the caller's OAuth identity.
+
+    For a server whose ``ServerSpec.requires_authenticated_caller`` is set.
+    Without this check such a server would start and then fail every tool call
+    with "no authenticated caller"; reporting it once at startup points the
+    operator at the actual fix.
+
+    Raises:
+        OAuthConfigError: the transport is not Streamable HTTP, or OAuth is
+            not configured. The CLI layer translates this into a
+            ``click.UsageError``.
+    """
+    if transport != STREAMABLE_HTTP_TRANSPORT:
+        raise OAuthConfigError(
+            f"The {server_name} runs over Streamable HTTP only "
+            f"(--transport={STREAMABLE_HTTP_TRANSPORT}); transport '{transport}' "
+            "cannot carry an OAuth token, so there would be no authenticated "
+            "user to scope each call to."
+        )
+    if not oauth_enabled:
+        raise OAuthConfigError(
+            f"The {server_name} requires MCP OAuth: every call is scoped to the "
+            "user in the caller's access token. Set --oauth-jwks-uri, "
+            "--oauth-issuer and --oauth-audience "
+            "(CB_MCP_OAUTH_JWT_JWKS_URI, CB_MCP_OAUTH_JWT_ISSUER, "
+            "CB_MCP_OAUTH_JWT_AUDIENCE)."
+        )

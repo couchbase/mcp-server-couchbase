@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import couchbase
 import fastmcp
 import pytest
+from _all_specs import AGENT_MEMORY_STARTUP_ARGS
 from click.testing import CliRunner
 
 import mcp_server
@@ -72,7 +73,7 @@ def _settings_from(lifespan) -> dict:
 SUBCOMMANDS = [
     pytest.param([], id="operational"),
     pytest.param(["operational-insights"], id="operational-insights"),
-    pytest.param(["agent-memory"], id="agent-memory"),
+    pytest.param(["agent-memory", *AGENT_MEMORY_STARTUP_ARGS], id="agent-memory"),
 ]
 
 

@@ -70,7 +70,7 @@ The image ships three servers. Select one with the container command:
 | --- | --- | --- | --- |
 | `operational` (default) | A Couchbase cluster | `CB_CONNECTION_STRING`, `CB_USERNAME`, `CB_PASSWORD`, … | `8000` |
 | `operational-insights` | A self-managed [Operational Insights](https://docs.couchbase.com/operational-insights/current/intro/intro.html) cluster — a real-time analytical database (RT-OLAP); not available on Capella | `CB_OPERATIONAL_INSIGHTS_CONNECTION_STRING`, `CB_OPERATIONAL_INSIGHTS_USERNAME`, `CB_OPERATIONAL_INSIGHTS_PASSWORD`, … | `8001` |
-| `agent-memory` (preview) | Nothing yet: a skeleton with no Agent Memory tools | None yet | `8002` |
+| `agent-memory` (preview) | Couchbase Agent Memory (managed or self-managed); needs `--transport=http` with MCP OAuth | `CB_AGENT_MEMORY_URL`, then `CB_AGENT_MEMORY_API_KEY` (managed) or `CB_AGENT_MEMORY_TOKEN_URL`, `CB_AGENT_MEMORY_CLIENT_ID`, `CB_AGENT_MEMORY_CLIENT_SECRET`, and `CB_AGENT_MEMORY_AUDIENCE` or `CB_AGENT_MEMORY_SCOPE` if the identity provider needs one (self-managed) | `8002` |
 
 With no command, the container runs `operational`; naming it explicitly is recommended.
 

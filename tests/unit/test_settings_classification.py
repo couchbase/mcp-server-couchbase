@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import couchbase
 import pytest
+from _all_specs import AGENT_MEMORY_STARTUP_ARGS
 from click.testing import CliRunner
 
 import mcp_server
@@ -40,7 +41,11 @@ SERVERS = [
     pytest.param(
         ["operational-insights"], OPERATIONAL_INSIGHTS_SPEC, id="operational-insights"
     ),
-    pytest.param(["agent-memory"], AGENT_MEMORY_SPEC, id="agent-memory"),
+    pytest.param(
+        ["agent-memory", *AGENT_MEMORY_STARTUP_ARGS],
+        AGENT_MEMORY_SPEC,
+        id="agent-memory",
+    ),
 ]
 
 # Keys the host puts into settings that are deliberately *not* reported.

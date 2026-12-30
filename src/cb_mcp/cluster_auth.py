@@ -89,7 +89,11 @@ class ClusterJwtConfig:
     token_url: str
     client_id: str
     client_secret: str
-    audience: str
+    # None: send no ``audience`` parameter. Some identity providers take the
+    # audience from the request (Auth0); others ignore the parameter and set
+    # ``aud`` from their own configuration (Keycloak's audience mapper, Entra
+    # from the scope). The cluster-JWT settings still require one.
+    audience: str | None
     scope: str | None = None
     mode: str = CLUSTER_JWT_MODE_CLIENT_CREDENTIALS
 
@@ -139,7 +143,7 @@ class ClusterTokenSource:
         self._lock = threading.Lock()
 
     @property
-    def audience(self) -> str:
+    def audience(self) -> str | None:
         return self._config.audience
 
     @property
@@ -192,8 +196,9 @@ class ClusterTokenSource:
             "grant_type": CLUSTER_JWT_GRANT_CLIENT_CREDENTIALS,
             "client_id": self._config.client_id,
             "client_secret": self._config.client_secret,
-            "audience": self._config.audience,
         }
+        if self._config.audience:
+            payload["audience"] = self._config.audience
         if self._config.scope:
             payload["scope"] = self._config.scope
 

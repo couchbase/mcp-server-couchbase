@@ -18,3 +18,18 @@ from cb_mcp.servers.operational_insights.spec import SPEC as OPERATIONAL_INSIGHT
 
 ALL_SPECS = (OPERATIONAL_SPEC, OPERATIONAL_INSIGHTS_SPEC, AGENT_MEMORY_SPEC)
 SPEC_BY_ID = {spec.id: spec for spec in ALL_SPECS}
+
+#: What a command line needs at minimum for the agent-memory server to start.
+#: It refuses stdio, SSE and HTTP without OAuth
+#: (``ServerSpec.requires_authenticated_caller``). Building the OAuth verifier
+#: makes no network call, so example URLs are enough.
+AGENT_MEMORY_STARTUP_ARGS = [
+    "--transport",
+    "http",
+    "--oauth-jwks-uri",
+    "https://idp.example.com/.well-known/jwks.json",
+    "--oauth-issuer",
+    "https://idp.example.com",
+    "--oauth-audience",
+    "couchbase-mcp",
+]

@@ -271,3 +271,12 @@ class ServerSpec:
     error_formatters: Mapping[str, Callable[[Exception], str]] = field(
         default_factory=dict
     )
+
+    #: Whether every tool call must come from a caller authenticated with
+    #: MCP OAuth. When ``True`` the server refuses to start unless it runs on
+    #: the Streamable HTTP transport with OAuth configured: stdio and SSE
+    #: cannot carry an OAuth token, and HTTP without OAuth has no caller
+    #: identity. For a server whose data is keyed to the calling user (Agent
+    #: Memory), running without one would make every call fail, so the
+    #: misconfiguration is reported once at startup instead.
+    requires_authenticated_caller: bool = False

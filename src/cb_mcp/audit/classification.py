@@ -231,11 +231,12 @@ TOOL_CLASSIFICATION: dict[str, dict[str, tuple[str, str]]] = {
         "operational_insights_list_indexes": ("index", "read"),
         "operational_insights_create_index": ("index", "write"),
     },
-    # Agent Memory has no tools of its own yet. Its own table rather than a
-    # shared one for the same reason as above: this name resolves to this
-    # block's id, not another server's.
+    # Agent Memory. Its own table rather than a shared one for the same reason
+    # as above: these names resolve to this block's ids, not another server's.
     "agent_memory": {
         "get_server_configuration_status": ("config", "read"),
+        "search_memory": ("memory", "read"),
+        "add_memory": ("memory", "write"),
     },
 }
 

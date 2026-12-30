@@ -1701,6 +1701,811 @@
       ]
     },
     {
+      "registryType": "pypi",
+      "identifier": "couchbase-mcp-server",
+      "version": "1.1.1",
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://localhost:{CB_MCP_PORT}/mcp"
+      },
+      "environmentVariables": [
+        {
+          "name": "CB_AGENT_MEMORY_URL",
+          "description": "Agent Memory REST endpoint: http(s)://<host>:<port> for a self-managed server, or the https://...svc.ai.cloud.couchbase.com/ams/<server-id>/ endpoint shown for a Capella-managed one.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_API_KEY",
+          "description": "Managed (Capella) Agent Memory: the API key token this server presents as a bearer token. Do not combine with the client-credential settings.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_AGENT_MEMORY_TOKEN_URL",
+          "description": "Self-managed Agent Memory: the identity provider's token endpoint, where this server gets its own access token with the OAuth client-credentials grant. Required with CLIENT_ID and CLIENT_SECRET.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_CLIENT_ID",
+          "description": "Self-managed Agent Memory: this server's OAuth client id.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_CLIENT_SECRET",
+          "description": "Self-managed Agent Memory: this server's OAuth client secret.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_AGENT_MEMORY_AUDIENCE",
+          "description": "Self-managed Agent Memory, optional: audience parameter for the token request, for identity providers that take one (Auth0). Keycloak ignores it.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_SCOPE",
+          "description": "Self-managed Agent Memory, optional: scope for the token request, for identity providers that need one (Entra ID: api://<app>/.default; Okta: a custom scope).",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_USER_CLAIM",
+          "description": "Claim in the caller's OAuth access token whose value is used, as is, as the Agent Memory user_id. Default is sub.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "default": "sub"
+        },
+        {
+          "name": "CB_AGENT_MEMORY_JIT_USER_CREATION",
+          "description": "Create the caller's user in Agent Memory on their first add_memory call. search_memory never creates a user: for one that does not exist it returns no results when this is true and read-only mode is off, and a user-not-found error otherwise. When false (the default), an administrator must create each user beforehand.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "name": "CB_MCP_READ_ONLY_MODE",
+          "description": "Agent Memory read only mode. Set to false to load add_memory; when true (the default) only search_memory and the status tool are available.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_TRANSPORT",
+          "description": "Transport mode. Must be http: the Agent Memory server refuses stdio and sse, because every call is scoped to the user in the caller's OAuth token.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false,
+          "default": "http"
+        },
+        {
+          "name": "CB_MCP_HOST",
+          "description": "Host to run the MCP server on (default: 127.0.0.1). Used only for HTTP and SSE transport modes.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_PORT",
+          "description": "Port to run the MCP server on (default: 8002).",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_STATELESS_HTTP",
+          "description": "Handle each HTTP request without per-session state (default: true when workers > 1, otherwise false). Only honored with the http transport; cannot be combined with CB_MCP_CONFIRMATION_REQUIRED_TOOLS.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_ALLOWED_ORIGINS",
+          "description": "Comma-separated web origins (scheme://host[:port], '*' allowed in the host) permitted to call the http endpoint. When set, requests with an unlisted Origin header are rejected (403); requests with no Origin header are admitted. Unset, empty or '*' allows every origin. Ignored with stdio.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_ALLOWED_HOSTS",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_DISABLED_TOOLS",
+          "description": "Tools to disable. Accepts comma-separated tool or category names (e.g., 'tool_1,document-kv') or a file path containing one name per line. A category name disables every tool in that category.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CONFIRMATION_REQUIRED_TOOLS",
+          "description": "Comma-separated tool or category names that require user confirmation before execution. Also accepts a file path containing one name per line. Requires the MCP client to support elicitation.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_LEVEL",
+          "description": "Logging level for the MCP server. One of off, debug, info, warning, error. Use 'off' to disable logging entirely. Invalid values fall back to info. Default is info.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_SINKS",
+          "description": "Comma-separated list of log destinations. Allowed values: stderr, file. Include 'file' to write per-level log files; include 'stderr' to write to the console. Default is stderr.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_FILE",
+          "description": "Base path for the per-level log files. One rotating file is written per level (e.g. mcp_server_operational_insights.info.log, mcp_server_operational_insights.error.log). Only used when 'file' is in CB_MCP_LOG_SINKS. Default is mcp_server_operational_insights.log.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_ROTATION_MAX_SIZE_MB",
+          "description": "Global maximum size in MB per-level log file before it rotates, inherited by every level unless overridden by a per-level CB_MCP_LOG_<LEVEL>_ROTATION_MAX_SIZE_MB. A value of 0 is invalid and falls back to the default (1 MB) with a startup warning. Default is 1 (1 MB).",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_MAX_BYTES",
+          "description": "[DEPRECATED] Global rotation size in bytes; use CB_MCP_LOG_ROTATION_MAX_SIZE_MB (MB) instead. Still honored for backward compatibility but ignored when CB_MCP_LOG_ROTATION_MAX_SIZE_MB is also set. A value of 0 is invalid and falls back to the default with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_ERROR_ROTATION_MAX_SIZE_MB",
+          "description": "Rotation size in MB for the ERROR log file. Overrides CB_MCP_LOG_ROTATION_MAX_SIZE_MB for ERROR; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_WARNING_ROTATION_MAX_SIZE_MB",
+          "description": "Rotation size in MB for the WARNING log file. Overrides CB_MCP_LOG_ROTATION_MAX_SIZE_MB for WARNING; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_INFO_ROTATION_MAX_SIZE_MB",
+          "description": "Rotation size in MB for the INFO log file. Overrides CB_MCP_LOG_ROTATION_MAX_SIZE_MB for INFO; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_DEBUG_ROTATION_MAX_SIZE_MB",
+          "description": "Rotation size in MB for the DEBUG log file. Overrides CB_MCP_LOG_ROTATION_MAX_SIZE_MB for DEBUG; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_RETENTION_BACKUP_COUNT",
+          "description": "Number of rotated backup files kept per-level log file, excluding the live file. Applies to every level unless overridden per level. Set to 0 to keep only the live file (still capped by the rotation size). Default is 1.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_ERROR_RETENTION_BACKUP_COUNT",
+          "description": "Rotated backups kept for the ERROR log file. Overrides CB_MCP_LOG_RETENTION_BACKUP_COUNT for ERROR; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_WARNING_RETENTION_BACKUP_COUNT",
+          "description": "Rotated backups kept for the WARNING log file. Overrides CB_MCP_LOG_RETENTION_BACKUP_COUNT for WARNING; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_INFO_RETENTION_BACKUP_COUNT",
+          "description": "Rotated backups kept for the INFO log file. Overrides CB_MCP_LOG_RETENTION_BACKUP_COUNT for INFO; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_DEBUG_RETENTION_BACKUP_COUNT",
+          "description": "Rotated backups kept for the DEBUG log file. Overrides CB_MCP_LOG_RETENTION_BACKUP_COUNT for DEBUG; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_ENABLED",
+          "description": "Enable audit logging. Audit output is a separate sink from the CB_MCP_LOG_* operational logs, with a stable schema, its own retention, and events that cannot be filtered out. Default is false. This server emits audit records under its own event block, 0x10000 (65536), so an event id names the server that produced it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_SINKS",
+          "description": "Comma-separated audit destinations: console, file, or both. 'console' writes to stderr, never stdout, because stdout carries the JSON-RPC protocol under the stdio transport. Default is console.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_FILE_PATH",
+          "description": "Path to the audit log file, required when 'file' is in CB_MCP_AUDIT_LOG_SINKS. Each server process writes its own file with the host and process id inserted before the extension (audit.log becomes audit.myhost.1234.log), because a stdio deployment runs one process per client. If the path is missing the server still starts, with the file sink dropped and an error recorded.",
+          "isRequired": false,
+          "format": "filepath",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_ROTATION_MAX_SIZE_MB",
+          "description": "Maximum size in MB the live audit file may reach before it rotates. 0 turns size-based rotation off. Default is 10 MB.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_ROTATION_INTERVAL",
+          "description": "Age the live audit file may reach before it rotates, as <value><unit> where the unit is 'd' (24 hours) or 'w' (7 days) - for example 1d, 30d, 1w, 8w. 0 turns interval-based rotation off. Size and interval are independent: whichever falls due first rotates the file. Default is 1d.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_RETENTION_MAX_BACKUPS",
+          "description": "Number of rotated audit files retained, excluding the live file. Rotated files are gzipped and named with the UTC rotation time. Set to 0 to keep no backups: the live file is truncated at each rotation. Default is 10.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_TOOL_ARGS",
+          "description": "Record tool argument values in the audit log. Off by default: there is no redaction in this release, so enabling this writes arguments verbatim, including the full document bodies passed to document-write tools. Review the audit file's retention and access controls before enabling it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_DISABLED_EVENTS",
+          "description": "Audit events to suppress, as comma-separated numeric event ids (for example '61490,61492'), or a path to a file with one id per line. Ids are listed in the audit descriptor shipped with the package. Only filterable events can be suppressed: write and security events are always recorded, and an attempt to disable one is refused with a warning.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_JWT_JWKS_URI",
+          "description": "JWKS endpoint of the identity provider used to verify bearer JWT signatures. Required: the Agent Memory server does not start without MCP OAuth (with CB_MCP_OAUTH_JWT_ISSUER and CB_MCP_OAUTH_JWT_AUDIENCE).",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_JWT_ISSUER",
+          "description": "Expected iss claim of caller tokens. Required: the Agent Memory server does not start without MCP OAuth.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_JWT_AUDIENCE",
+          "description": "Expected aud claim of caller tokens. Required: the Agent Memory server does not start without MCP OAuth.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_JWT_ALGORITHM",
+          "description": "JWT signing algorithm. One of RS256/384/512, ES256/384/512, PS256/384/512. Default is RS256.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_MCP_BASE_URL",
+          "description": "Public base URL of this MCP server. When set, the server publishes RFC 9728 Protected Resource Metadata at <base_url>/.well-known/oauth-protected-resource/mcp so PRM-aware clients can discover the authorization server. Optional.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_SCOPE_READ_LABEL",
+          "description": "Override the OAuth scope label the server treats as 'read' access; advertised in PRM and matched against the token's scope/scp claim. Use when your IdP cannot emit the canonical form. Default is couchbase-mcp:read.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_SCOPE_WRITE_LABEL",
+          "description": "Override the OAuth scope label the server treats as 'write' access; same semantics as CB_MCP_OAUTH_SCOPE_READ_LABEL. Default is couchbase-mcp:write.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_ENABLED",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_HEADERS",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_MCP_OTEL_SERVICE_NAME",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_INTERVAL",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "valueHint": "subcommand",
+          "value": "agent-memory",
+          "description": "Runs the Couchbase Agent Memory MCP server. Fixed; not user-configurable.",
+          "isRequired": true
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-url",
+          "description": "Agent Memory REST endpoint: http(s)://<host>:<port> for a self-managed server, or the https://...svc.ai.cloud.couchbase.com/ams/<server-id>/ endpoint shown for a Capella-managed one.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-api-key",
+          "description": "Managed (Capella) Agent Memory: the API key token this server presents as a bearer token. Do not combine with the client-credential settings.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-token-url",
+          "description": "Self-managed Agent Memory: the identity provider's token endpoint, where this server gets its own access token with the OAuth client-credentials grant. Required with CLIENT_ID and CLIENT_SECRET.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-client-id",
+          "description": "Self-managed Agent Memory: this server's OAuth client id.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-client-secret",
+          "description": "Self-managed Agent Memory: this server's OAuth client secret.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-audience",
+          "description": "Self-managed Agent Memory, optional: audience parameter for the token request, for identity providers that take one (Auth0). Keycloak ignores it.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-scope",
+          "description": "Self-managed Agent Memory, optional: scope for the token request, for identity providers that need one (Entra ID: api://<app>/.default; Okta: a custom scope).",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-user-claim",
+          "description": "Claim in the caller's OAuth access token whose value is used, as is, as the Agent Memory user_id. Default is sub.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "default": "sub"
+        },
+        {
+          "type": "named",
+          "name": "--agent-memory-jit-user-creation",
+          "description": "Create the caller's user in Agent Memory on their first add_memory call. search_memory never creates a user: for one that does not exist it returns no results when this is true and read-only mode is off, and a user-not-found error otherwise. When false (the default), an administrator must create each user beforehand.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "type": "named",
+          "name": "--read-only-mode",
+          "description": "Agent Memory read only mode. Set to false to load add_memory; when true (the default) only search_memory and the status tool are available.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--transport",
+          "description": "Transport mode. Must be http: the Agent Memory server refuses stdio and sse, because every call is scoped to the user in the caller's OAuth token.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false,
+          "default": "http"
+        },
+        {
+          "type": "named",
+          "name": "--host",
+          "description": "Host to run the MCP server on (default: 127.0.0.1). Used only for HTTP and SSE transport modes.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--port",
+          "description": "Port to run the MCP server on (default: 8002).",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--stateless-http",
+          "description": "Handle each HTTP request without per-session state (default: true when workers > 1, otherwise false). Only honored with the http transport; cannot be combined with --confirmation-required-tools.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--disabled-tools",
+          "description": "Tools to disable. Accepts comma-separated tool or category names (e.g., 'tool_1,document-kv') or a file path containing one name per line. A category name disables every tool in that category.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--confirmation-required-tools",
+          "description": "Comma-separated tool or category names that require user confirmation before execution. Also accepts a file path containing one name per line. Requires the MCP client to support elicitation.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-level",
+          "description": "Logging level for the MCP server. One of off, debug, info, warning, error. Use 'off' to disable logging entirely. Invalid values fall back to info. Default is info.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-sinks",
+          "description": "Comma-separated list of log destinations. Allowed values: stderr, file. Include 'file' to write per-level log files; include 'stderr' to write to the console. Default is stderr.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-file",
+          "description": "Base path for the per-level log files. One rotating file is written per level (e.g. mcp_server_operational_insights.info.log, mcp_server_operational_insights.error.log). Only used when 'file' is in --log-sinks. Default is mcp_server_operational_insights.log.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-rotation-max-size-mb",
+          "description": "Global maximum size in MB per-level log file before it rotates, inherited by every level unless overridden by a per-level --log-<level>-rotation-max-size-mb. A value of 0 is invalid and falls back to the default (1 MB) with a startup warning. Default is 1 (1 MB).",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-max-bytes",
+          "description": "[DEPRECATED] Global rotation size in bytes; use --log-rotation-max-size-mb (MB) instead. Still honored for backward compatibility but ignored when --log-rotation-max-size-mb is also set. A value of 0 is invalid and falls back to the default with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-error-rotation-max-size-mb",
+          "description": "Rotation size in MB for the ERROR log file. Overrides --log-rotation-max-size-mb for ERROR; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-warning-rotation-max-size-mb",
+          "description": "Rotation size in MB for the WARNING log file. Overrides --log-rotation-max-size-mb for WARNING; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-info-rotation-max-size-mb",
+          "description": "Rotation size in MB for the INFO log file. Overrides --log-rotation-max-size-mb for INFO; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-debug-rotation-max-size-mb",
+          "description": "Rotation size in MB for the DEBUG log file. Overrides --log-rotation-max-size-mb for DEBUG; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-retention-backup-count",
+          "description": "Number of rotated backup files kept per-level log file, excluding the live file. Applies to every level unless overridden per level. Set to 0 to keep only the live file (still capped by the rotation size). Default is 1.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-error-retention-backup-count",
+          "description": "Rotated backups kept for the ERROR log file. Overrides --log-retention-backup-count for ERROR; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-warning-retention-backup-count",
+          "description": "Rotated backups kept for the WARNING log file. Overrides --log-retention-backup-count for WARNING; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-info-retention-backup-count",
+          "description": "Rotated backups kept for the INFO log file. Overrides --log-retention-backup-count for INFO; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--log-debug-retention-backup-count",
+          "description": "Rotated backups kept for the DEBUG log file. Overrides --log-retention-backup-count for DEBUG; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--oauth-jwks-uri",
+          "description": "JWKS endpoint of the identity provider used to verify bearer JWT signatures. Required: the Agent Memory server does not start without MCP OAuth (with CB_MCP_OAUTH_JWT_ISSUER and CB_MCP_OAUTH_JWT_AUDIENCE).",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--oauth-issuer",
+          "description": "Expected iss claim of caller tokens. Required: the Agent Memory server does not start without MCP OAuth.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--oauth-audience",
+          "description": "Expected aud claim of caller tokens. Required: the Agent Memory server does not start without MCP OAuth.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--oauth-algorithm",
+          "description": "JWT signing algorithm. One of RS256/384/512, ES256/384/512, PS256/384/512. Default is RS256.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--oauth-mcp-base-url",
+          "description": "Public base URL of this MCP server. When set, the server publishes RFC 9728 Protected Resource Metadata at <base_url>/.well-known/oauth-protected-resource/mcp so PRM-aware clients can discover the authorization server. Optional.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--oauth-scope-read-label",
+          "description": "Override the OAuth scope label the server treats as 'read' access; advertised in PRM and matched against the token's scope/scp claim. Use when your IdP cannot emit the canonical form. Default is couchbase-mcp:read.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--oauth-scope-write-label",
+          "description": "Override the OAuth scope label the server treats as 'write' access; same semantics as --oauth-scope-read-label. Default is couchbase-mcp:write.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--audit-log-enabled",
+          "description": "Enable audit logging. Audit output is a separate sink from the CB_MCP_LOG_* operational logs, with a stable schema, its own retention, and events that cannot be filtered out. Default is false. This server emits audit records under its own event block, 0x10000 (65536), so an event id names the server that produced it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--audit-log-sinks",
+          "description": "Comma-separated audit destinations: console, file, or both. 'console' writes to stderr, never stdout, because stdout carries the JSON-RPC protocol under the stdio transport. Default is console.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--audit-log-file-path",
+          "description": "Path to the audit log file, required when 'file' is in CB_MCP_AUDIT_LOG_SINKS. Each server process writes its own file with the host and process id inserted before the extension (audit.log becomes audit.myhost.1234.log), because a stdio deployment runs one process per client. If the path is missing the server still starts, with the file sink dropped and an error recorded.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--audit-log-rotation-max-size-mb",
+          "description": "Maximum size in MB the live audit file may reach before it rotates. 0 turns size-based rotation off. Default is 10 MB.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--audit-log-rotation-interval",
+          "description": "Age the live audit file may reach before it rotates, as <value><unit> where the unit is 'd' (24 hours) or 'w' (7 days) - for example 1d, 30d, 1w, 8w. 0 turns interval-based rotation off. Size and interval are independent: whichever falls due first rotates the file. Default is 1d.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--audit-log-retention-max-backups",
+          "description": "Number of rotated audit files retained, excluding the live file. Rotated files are gzipped and named with the UTC rotation time. Set to 0 to keep no backups: the live file is truncated at each rotation. Default is 10.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--audit-log-tool-args",
+          "description": "Record tool argument values in the audit log. Off by default: there is no redaction in this release, so enabling this writes arguments verbatim, including the full document bodies passed to document-write tools. Review the audit file's retention and access controls before enabling it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--audit-log-disabled-events",
+          "description": "Audit events to suppress, as comma-separated numeric event ids (for example '61490,61492'), or a path to a file with one id per line. Ids are listed in the audit descriptor shipped with the package. Only filterable events can be suppressed: write and security events are always recorded, and an attempt to disable one is refused with a warning.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-enabled",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-exporter-otlp-endpoint",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-exporter-otlp-headers",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "type": "named",
+          "name": "--otel-service-name",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-metric-export-interval",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "type": "named",
+          "name": "--otel-metric-export-timeout",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        }
+      ]
+    },
+    {
       "registryType": "oci",
       "identifier": "docker.io/couchbase/mcp-server:1.1.1",
       "transport": {
@@ -2545,6 +3350,399 @@
           "description": "Override the OAuth scope label the server treats as 'write' access; same semantics as CB_MCP_OAUTH_SCOPE_READ_LABEL. Default is couchbase-mcp:write.",
           "isRequired": false,
           "format": "string",
+          "isSecret": false
+        }
+      ]
+    },
+    {
+      "registryType": "oci",
+      "identifier": "docker.io/couchbase/mcp-server:1.1.1",
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://localhost:{CB_MCP_PORT}/mcp"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "valueHint": "subcommand",
+          "value": "agent-memory",
+          "description": "Runs the Couchbase Agent Memory MCP server. Fixed; not user-configurable.",
+          "isRequired": true
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "CB_AGENT_MEMORY_URL",
+          "description": "Agent Memory REST endpoint: http(s)://<host>:<port> for a self-managed server, or the https://...svc.ai.cloud.couchbase.com/ams/<server-id>/ endpoint shown for a Capella-managed one.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_API_KEY",
+          "description": "Managed (Capella) Agent Memory: the API key token this server presents as a bearer token. Do not combine with the client-credential settings.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_AGENT_MEMORY_TOKEN_URL",
+          "description": "Self-managed Agent Memory: the identity provider's token endpoint, where this server gets its own access token with the OAuth client-credentials grant. Required with CLIENT_ID and CLIENT_SECRET.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_CLIENT_ID",
+          "description": "Self-managed Agent Memory: this server's OAuth client id.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_CLIENT_SECRET",
+          "description": "Self-managed Agent Memory: this server's OAuth client secret.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_AGENT_MEMORY_AUDIENCE",
+          "description": "Self-managed Agent Memory, optional: audience parameter for the token request, for identity providers that take one (Auth0). Keycloak ignores it.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_SCOPE",
+          "description": "Self-managed Agent Memory, optional: scope for the token request, for identity providers that need one (Entra ID: api://<app>/.default; Okta: a custom scope).",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_AGENT_MEMORY_USER_CLAIM",
+          "description": "Claim in the caller's OAuth access token whose value is used, as is, as the Agent Memory user_id. Default is sub.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false,
+          "default": "sub"
+        },
+        {
+          "name": "CB_AGENT_MEMORY_JIT_USER_CREATION",
+          "description": "Create the caller's user in Agent Memory on their first add_memory call. search_memory never creates a user: for one that does not exist it returns no results when this is true and read-only mode is off, and a user-not-found error otherwise. When false (the default), an administrator must create each user beforehand.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false,
+          "default": "false"
+        },
+        {
+          "name": "CB_MCP_READ_ONLY_MODE",
+          "description": "Agent Memory read only mode. Set to false to load add_memory; when true (the default) only search_memory and the status tool are available.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_TRANSPORT",
+          "description": "Transport mode. Must be http: the Agent Memory server refuses stdio and sse, because every call is scoped to the user in the caller's OAuth token.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false,
+          "default": "http"
+        },
+        {
+          "name": "CB_MCP_HOST",
+          "description": "Host to run the MCP server on (default: 127.0.0.1). Used only for HTTP and SSE transport modes.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_PORT",
+          "description": "Port to run the MCP server on (default: 8002).",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_STATELESS_HTTP",
+          "description": "Handle each HTTP request without per-session state (default: true when workers > 1, otherwise false). Only honored with the http transport; cannot be combined with CB_MCP_CONFIRMATION_REQUIRED_TOOLS.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_ALLOWED_ORIGINS",
+          "description": "Comma-separated web origins (scheme://host[:port], '*' allowed in the host) permitted to call the http endpoint. When set, requests with an unlisted Origin header are rejected (403); requests with no Origin header are admitted. Unset, empty or '*' allows every origin. Ignored with stdio.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_ALLOWED_HOSTS",
+          "description": "Comma-separated host names (no scheme or port, '*' wildcard allowed) the http endpoint may be reached by. When set, requests whose Host header is not listed are rejected (421); loopback names and the local address the request arrived on are always allowed (on a 0.0.0.0 bind, a request by IP gets through even if unlisted), but Origin is not restricted: set the allowed origins as well to restrict which web pages may call the server. List the public name your proxy forwards. Unset, empty or '*' adds no restriction. Ignored with stdio.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_DISABLED_TOOLS",
+          "description": "Tools to disable. Accepts comma-separated tool or category names (e.g., 'tool_1,document-kv') or a file path containing one name per line. A category name disables every tool in that category.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_CONFIRMATION_REQUIRED_TOOLS",
+          "description": "Comma-separated tool or category names that require user confirmation before execution. Also accepts a file path containing one name per line. Requires the MCP client to support elicitation.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_LEVEL",
+          "description": "Logging level for the MCP server. One of off, debug, info, warning, error. Use 'off' to disable logging entirely. Invalid values fall back to info. Default is info.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_SINKS",
+          "description": "Comma-separated list of log destinations. Allowed values: stderr, file. Include 'file' to write per-level log files; include 'stderr' to write to the console. Default is stderr.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_FILE",
+          "description": "Base path for the per-level log files. One rotating file is written per level (e.g. mcp_server_operational_insights.info.log, mcp_server_operational_insights.error.log). Only used when 'file' is in CB_MCP_LOG_SINKS. Default is mcp_server_operational_insights.log.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_ROTATION_MAX_SIZE_MB",
+          "description": "Global maximum size in MB per-level log file before it rotates, inherited by every level unless overridden by a per-level CB_MCP_LOG_<LEVEL>_ROTATION_MAX_SIZE_MB. A value of 0 is invalid and falls back to the default (1 MB) with a startup warning. Default is 1 (1 MB).",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_MAX_BYTES",
+          "description": "[DEPRECATED] Global rotation size in bytes; use CB_MCP_LOG_ROTATION_MAX_SIZE_MB (MB) instead. Still honored for backward compatibility but ignored when CB_MCP_LOG_ROTATION_MAX_SIZE_MB is also set. A value of 0 is invalid and falls back to the default with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_ERROR_ROTATION_MAX_SIZE_MB",
+          "description": "Rotation size in MB for the ERROR log file. Overrides CB_MCP_LOG_ROTATION_MAX_SIZE_MB for ERROR; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_WARNING_ROTATION_MAX_SIZE_MB",
+          "description": "Rotation size in MB for the WARNING log file. Overrides CB_MCP_LOG_ROTATION_MAX_SIZE_MB for WARNING; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_INFO_ROTATION_MAX_SIZE_MB",
+          "description": "Rotation size in MB for the INFO log file. Overrides CB_MCP_LOG_ROTATION_MAX_SIZE_MB for INFO; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_DEBUG_ROTATION_MAX_SIZE_MB",
+          "description": "Rotation size in MB for the DEBUG log file. Overrides CB_MCP_LOG_ROTATION_MAX_SIZE_MB for DEBUG; inherits it when unset. 0 is invalid and falls back to the inherited global with a startup warning.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_RETENTION_BACKUP_COUNT",
+          "description": "Number of rotated backup files kept per-level log file, excluding the live file. Applies to every level unless overridden per level. Set to 0 to keep only the live file (still capped by the rotation size). Default is 1.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_ERROR_RETENTION_BACKUP_COUNT",
+          "description": "Rotated backups kept for the ERROR log file. Overrides CB_MCP_LOG_RETENTION_BACKUP_COUNT for ERROR; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_WARNING_RETENTION_BACKUP_COUNT",
+          "description": "Rotated backups kept for the WARNING log file. Overrides CB_MCP_LOG_RETENTION_BACKUP_COUNT for WARNING; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_INFO_RETENTION_BACKUP_COUNT",
+          "description": "Rotated backups kept for the INFO log file. Overrides CB_MCP_LOG_RETENTION_BACKUP_COUNT for INFO; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_LOG_DEBUG_RETENTION_BACKUP_COUNT",
+          "description": "Rotated backups kept for the DEBUG log file. Overrides CB_MCP_LOG_RETENTION_BACKUP_COUNT for DEBUG; inherits it when unset.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_ENABLED",
+          "description": "Enable audit logging. Audit output is a separate sink from the CB_MCP_LOG_* operational logs, with a stable schema, its own retention, and events that cannot be filtered out. Default is false. This server emits audit records under its own event block, 0x10000 (65536), so an event id names the server that produced it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_SINKS",
+          "description": "Comma-separated audit destinations: console, file, or both. 'console' writes to stderr, never stdout, because stdout carries the JSON-RPC protocol under the stdio transport. Default is console.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_FILE_PATH",
+          "description": "Path to the audit log file, required when 'file' is in CB_MCP_AUDIT_LOG_SINKS. Each server process writes its own file with the host and process id inserted before the extension (audit.log becomes audit.myhost.1234.log), because a stdio deployment runs one process per client. If the path is missing the server still starts, with the file sink dropped and an error recorded.",
+          "isRequired": false,
+          "format": "filepath",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_ROTATION_MAX_SIZE_MB",
+          "description": "Maximum size in MB the live audit file may reach before it rotates. 0 turns size-based rotation off. Default is 10 MB.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_ROTATION_INTERVAL",
+          "description": "Age the live audit file may reach before it rotates, as <value><unit> where the unit is 'd' (24 hours) or 'w' (7 days) - for example 1d, 30d, 1w, 8w. 0 turns interval-based rotation off. Size and interval are independent: whichever falls due first rotates the file. Default is 1d.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_RETENTION_MAX_BACKUPS",
+          "description": "Number of rotated audit files retained, excluding the live file. Rotated files are gzipped and named with the UTC rotation time. Set to 0 to keep no backups: the live file is truncated at each rotation. Default is 10.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_TOOL_ARGS",
+          "description": "Record tool argument values in the audit log. Off by default: there is no redaction in this release, so enabling this writes arguments verbatim, including the full document bodies passed to document-write tools. Review the audit file's retention and access controls before enabling it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_AUDIT_LOG_DISABLED_EVENTS",
+          "description": "Audit events to suppress, as comma-separated numeric event ids (for example '61490,61492'), or a path to a file with one id per line. Ids are listed in the audit descriptor shipped with the package. Only filterable events can be suppressed: write and security events are always recorded, and an attempt to disable one is refused with a warning.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_JWT_JWKS_URI",
+          "description": "JWKS endpoint of the identity provider used to verify bearer JWT signatures. Required: the Agent Memory server does not start without MCP OAuth (with CB_MCP_OAUTH_JWT_ISSUER and CB_MCP_OAUTH_JWT_AUDIENCE).",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_JWT_ISSUER",
+          "description": "Expected iss claim of caller tokens. Required: the Agent Memory server does not start without MCP OAuth.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_JWT_AUDIENCE",
+          "description": "Expected aud claim of caller tokens. Required: the Agent Memory server does not start without MCP OAuth.",
+          "isRequired": true,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_JWT_ALGORITHM",
+          "description": "JWT signing algorithm. One of RS256/384/512, ES256/384/512, PS256/384/512. Default is RS256.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_MCP_BASE_URL",
+          "description": "Public base URL of this MCP server. When set, the server publishes RFC 9728 Protected Resource Metadata at <base_url>/.well-known/oauth-protected-resource/mcp so PRM-aware clients can discover the authorization server. Optional.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_SCOPE_READ_LABEL",
+          "description": "Override the OAuth scope label the server treats as 'read' access; advertised in PRM and matched against the token's scope/scp claim. Use when your IdP cannot emit the canonical form. Default is couchbase-mcp:read.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OAUTH_SCOPE_WRITE_LABEL",
+          "description": "Override the OAuth scope label the server treats as 'write' access; same semantics as CB_MCP_OAUTH_SCOPE_READ_LABEL. Default is couchbase-mcp:write.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_ENABLED",
+          "description": "Export OpenTelemetry metrics over OTLP. Off by default. When true, it also overrides OTEL_SDK_DISABLED, with a warning. Needs the observability extra (couchbase-mcp-server[observability]); the Docker image includes it.",
+          "isRequired": false,
+          "format": "boolean",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_ENDPOINT",
+          "description": "OTLP/HTTP collector base URL; '/v1/metrics' is appended. Overrides OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, with a warning when they differ.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_EXPORTER_OTLP_HEADERS",
+          "description": "Extra headers for the OTLP export request, 'key1=value1,key2=value2' (typically an API key). Overrides OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_METRICS_HEADERS as a whole, with a warning when they differ. Never logged.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "CB_MCP_OTEL_SERVICE_NAME",
+          "description": "The service.name reported with every metric. Overrides OTEL_SERVICE_NAME, with a warning when they differ. Default is couchbase-mcp-server.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_INTERVAL",
+          "description": "Milliseconds between metric exports. Overrides OTEL_METRIC_EXPORT_INTERVAL, with a warning when they differ. Default is 60000.",
+          "isRequired": false,
+          "format": "number",
+          "isSecret": false
+        },
+        {
+          "name": "CB_MCP_OTEL_METRIC_EXPORT_TIMEOUT",
+          "description": "Milliseconds allowed for one metric export. Overrides OTEL_METRIC_EXPORT_TIMEOUT, with a warning when they differ. Default is 30000.",
+          "isRequired": false,
+          "format": "number",
           "isSecret": false
         }
       ]

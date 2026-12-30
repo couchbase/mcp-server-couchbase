@@ -591,15 +591,50 @@ Instead of returning rows, `operational_insights_run_query_sync` and `operationa
 
 ## Agent Memory Server (preview)
 
-The `agent-memory` server is the start of the [Couchbase Agent Memory](https://docs.couchbase.com/agent-mem/current/about-agent-mem.html) integration. It is a skeleton for now: it does not connect to Agent Memory, takes no Agent Memory credentials, and has no Agent Memory tools. The only tool it serves is `get_server_configuration_status`.
+The `agent-memory` server connects ready-made AI clients (Claude Desktop, Claude Code, Cursor, …) to [Couchbase Agent Memory](https://docs.couchbase.com/agent-mem/current/about-agent-mem.html). Every memory belongs to the user in the caller's OAuth token, and the tools take no user or session argument.
+
+| Tool | Scope | What it does |
+| --- | --- | --- |
+| `search_memory` | `couchbase-mcp:read` | Semantic search over everything the user has stored, from any client |
+| `add_memory` | `couchbase-mcp:write` | Stores 1–20 facts for the user (write tools are hidden while `CB_MCP_READ_ONLY_MODE` is `true`) |
+
+**It runs over Streamable HTTP with MCP OAuth only.** It refuses to start on `stdio` or `sse`, or on HTTP without the `CB_MCP_OAUTH_JWT_*` settings: without an authenticated caller there is no user to scope memory to.
 
 ```bash
-couchbase-mcp-server agent-memory --transport=http
+couchbase-mcp-server agent-memory --transport=http \
+  --oauth-jwks-uri=https://idp.example.com/.well-known/jwks.json \
+  --oauth-issuer=https://idp.example.com \
+  --oauth-audience=couchbase-mcp
 ```
 
-- It accepts the shared options (transport, logging, OAuth, auditing, disabling tools) from [Common Configuration](#common-configuration), listens on port `8002` and logs to `mcp_server_agent_memory.log`.
+The server talks to Agent Memory with its **own** service credential; the caller's token is never forwarded. Set exactly one of:
+
+| Agent Memory | Settings |
+| --- | --- |
+| Managed (Capella) | `CB_AGENT_MEMORY_URL` and `CB_AGENT_MEMORY_API_KEY` |
+| Self-managed | `CB_AGENT_MEMORY_URL`, plus `CB_AGENT_MEMORY_TOKEN_URL`, `CB_AGENT_MEMORY_CLIENT_ID` and `CB_AGENT_MEMORY_CLIENT_SECRET`, and `CB_AGENT_MEMORY_AUDIENCE` or `CB_AGENT_MEMORY_SCOPE` if your identity provider needs one (see below). The server gets its own access token with the OAuth client-credentials grant and renews it before it expires. |
+
+Setting both, or only some of the self-managed settings, stops the server at startup.
+
+For self-managed Agent Memory, the server's token must carry an `aud` that matches Agent Memory's `OIDC_AUDIENCE`, and the `ams_rw` role when Agent Memory enforces authorization. Identity providers differ in how a client-credentials request asks for that audience, so `CB_AGENT_MEMORY_AUDIENCE` and `CB_AGENT_MEMORY_SCOPE` are optional and each is sent only when set:
+
+| Identity provider | Set on this server | Set up in the identity provider |
+| --- | --- | --- |
+| Keycloak | Neither | A client with a service account that has the `ams_rw` role, and an audience mapper that adds Agent Memory's audience to its tokens. Keycloak ignores an `audience` request parameter for this grant. |
+| Microsoft Entra ID | `CB_AGENT_MEMORY_SCOPE=api://<agent-memory-app>/.default` | An app registration for Agent Memory that exposes an app role, granted (with admin consent) to this server's app registration. |
+| Okta | `CB_AGENT_MEMORY_SCOPE=<custom scope>` | A custom authorization server with that scope and an access policy that lets this server's client request it. |
+| Auth0 | `CB_AGENT_MEMORY_AUDIENCE=<API identifier>` | An API for Agent Memory that this server's machine-to-machine application is authorized for. |
+
+If the roles are not in Keycloak's `realm_access.roles` claim, point Agent Memory's `OIDC_ROLES_CLAIM` at the claim your identity provider uses (for example `roles` on Entra ID).
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `CB_AGENT_MEMORY_USER_CLAIM` | `sub` | The access-token claim whose value is used, as is, as the Agent Memory `user_id`. |
+| `CB_AGENT_MEMORY_JIT_USER_CREATION` | `false` | Create the user in Agent Memory on their first `add_memory` call. `search_memory` never creates a user: for one that does not exist it returns no results when this is `true` and read-only mode is off, and a user-not-found error otherwise (with read-only mode on there is no `add_memory` to create the user). When `false`, an administrator must create each user beforehand with that exact `user_id`. |
+
+- It accepts the shared options (logging, auditing, disabling tools) from [Common Configuration](#common-configuration), listens on port `8002` and logs to `mcp_server_agent_memory.log`.
 - The Agent Memory SDK (`couchbase-agent-memory`) needs **Python 3.12 or newer**. On Python 3.11 the SDK is not installed. The operational and Operational Insights servers still run on 3.11.
-- Its audit events use their own block, `0x11000` (69632). See [Auditing](#auditing).
+- Its audit events use their own block, `0x11000` (69632). Each tool-call record's `cb_userid` is the server's own Agent Memory identity: the client id (self-managed) or `api-key` (managed), never the key. A user created just-in-time (by `add_memory`) is recorded as a `user provisioned` (57392) event with the Agent Memory `backend_user_id`. See [Auditing](#auditing).
 
 ## Common Configuration
 
@@ -846,7 +881,7 @@ Records are JSON Lines using the same field vocabulary as Couchbase Server and S
 
 - **Identity** — `real_userid` is the caller: `oauth` (the token subject), `local` (the OS user, on stdio) or `anonymous` (HTTP without OAuth, which warns at startup).
 - **Correlation** — `cid` groups every record from one request, and is sent as the SQL++ `client_context_id`, so it joins exactly with Couchbase Server's `clientContextId`. There is deliberately no session identifier.
-- **Events** — a fixed, numbered catalogue (lifecycle, initialize, token rejected, scope denied, read-only block, confirmation declined/skipped, and a read/write pair per tool category). `query` and `search` are the exceptions: each is recorded as a single event rather than a read/write pair, because the distinction could not be made reliably for statement-driven and search surfaces. Vector operations sit inside those two categories. The full catalogue ships as `descriptor.json` in the package. The operational server uses block `0xF000` (61440), Operational Insights `0x10000` (65536), Agent Memory `0x11000` (69632), and all three share `0xE000` (57344) for core events.
+- **Events** — a fixed, numbered catalogue (lifecycle, initialize, token rejected, scope denied, user provisioned, read-only block, confirmation declined/skipped, and a read/write pair per tool category). `query` and `search` are the exceptions: each is recorded as a single event rather than a read/write pair, because the distinction could not be made reliably for statement-driven and search surfaces. Vector operations sit inside those two categories. The full catalogue ships as `descriptor.json` in the package. The operational server uses block `0xF000` (61440), Operational Insights `0x10000` (65536), Agent Memory `0x11000` (69632), and all three share `0xE000` (57344) for core events.
 - **Filtering** — `CB_MCP_AUDIT_LOG_DISABLED_EVENTS` suppresses *read* events by numeric id (e.g. `61490,61492`). Write and security events cannot be disabled, and neither can the single-event categories `query` (61507, or 65603 on Operational Insights) and `search` (61510): one event covers each category's writes as well as its reads, so switching it off would lose a mutation record.
 - **Rotation** — by size (`CB_MCP_AUDIT_LOG_ROTATION_MAX_SIZE_MB`, default 10) and age (`CB_MCP_AUDIT_LOG_ROTATION_INTERVAL`, default `1d`), whichever comes first; `0` switches either off. Rotated files are timestamped and gzipped; the live file stays plain text for `tail -f`.
 - **Per-process files** — host and pid are inserted into the name (`audit.log` → `audit.<host>.<pid>.log`), so concurrent processes never share a file.
