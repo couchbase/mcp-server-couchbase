@@ -1,21 +1,29 @@
-"""Make sure a user and their default session exist in Agent Memory.
+"""Find, and for writes create, the Agent Memory session a tool works on.
 
 Every memory this server writes lives under one session per user,
 ``DEFAULT_SESSION_ID`` (``"0"``). Agent Memory does not create sessions on its
-own, so before the first read or write for a user this module checks, in order:
+own, so before a write (``ensure_default_session``) this module checks, in
+order:
 
 1. Does the user exist? If not, create it when JIT user creation is on;
-   otherwise fail with ``AgentMemoryUserNotFoundError`` and write nothing
-   (AM-F7).
+   otherwise fail with ``AgentMemoryUserNotFoundError`` and write nothing.
 2. Does the user's session ``"0"`` exist? If not, create it. This is not
    gated by JIT: the PRD's JIT switch is about creating *users*, and session
    ``"0"`` is this server's own bookkeeping for a user that already exists.
+
+A search (``find_search_session``) creates no session. It searches every
+session of the user anyway (``session_ids="all"``), and the SDK only needs one
+of them to send the request through, so it uses an existing one: ``"0"`` when
+the user has it, otherwise any other. A user with no session at all has
+nothing to search. Creating session ``"0"`` here would be a write on a read
+path: a read-only Agent Memory credential would refuse it, failing a search
+for a user whose memories sit in other sessions.
 
 This runs on every call; see the provider's docstring for why there is no
 cache.
 
 A user created just-in-time is recorded as the core ``user provisioned`` audit
-event (AM-O3), so the creation rate can be reported and stray users traced.
+event, so the creation rate can be reported and stray users traced.
 
 Both creates tolerate a ``ConflictError``: two first calls for the same user
 can race, and whichever loses simply fetches what the winner created.
@@ -61,6 +69,43 @@ def ensure_default_session(
         display_name=display_name,
     )
     return _ensure_session(user, DEFAULT_SESSION_ID)
+
+
+def find_search_session(
+    client: AgentMemoryClient,
+    user_id: str,
+    *,
+    jit_user_creation: bool,
+    display_name: str | None = None,
+) -> SessionResource | None:
+    """An existing session of the user to search through, or ``None`` if they have none.
+
+    Prefers ``"0"``. Creates no session; the user is still looked up, and
+    created when JIT is on, exactly as for a write.
+    """
+    user = _ensure_user(
+        client,
+        user_id,
+        jit_user_creation=jit_user_creation,
+        display_name=display_name,
+    )
+    session_ids = _session_ids(user)
+    if not session_ids:
+        return None
+    if DEFAULT_SESSION_ID in session_ids:
+        return user.get_session(DEFAULT_SESSION_ID)
+    return user.get_session(session_ids[0])
+
+
+def _session_ids(user: UserResource) -> list[str]:
+    """The user's session ids, from the user record when it lists them.
+
+    ``get_user`` normally returns them; if a server leaves them out, one page
+    of ``list_sessions`` is enough, because any session will do.
+    """
+    if user.sessions is not None:
+        return list(user.sessions)
+    return [session.session_id for session in user.list_sessions().sessions]
 
 
 def _ensure_user(

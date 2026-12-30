@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 
 class AgentMemoryProvider(ProviderLifecycle, Protocol):
-    """Hands tools the default session of the user they act for.
+    """Hands tools a session of the user they act for.
 
     ``user_claim``
         Which access-token claim names the Agent Memory user.
@@ -28,6 +28,15 @@ class AgentMemoryProvider(ProviderLifecycle, Protocol):
         self, user_id: str, *, display_name: str | None = None
     ) -> SessionResource:
         """The user's session ``"0"``, checked (and created if missing) on every call."""
+        ...
+
+    def search_session(
+        self, user_id: str, *, display_name: str | None = None
+    ) -> SessionResource | None:
+        """An existing session to search through (``"0"`` preferred), or ``None``.
+
+        Never creates a session: a search must not need write access.
+        """
         ...
 
     def renew_backend_token(self) -> bool:

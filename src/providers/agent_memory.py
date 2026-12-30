@@ -43,7 +43,10 @@ from cb_mcp.utils.agent_memory.backend_auth import (
     resolve_auth_mode,
 )
 from cb_mcp.utils.agent_memory.errors import AgentMemoryNotConfiguredError
-from cb_mcp.utils.agent_memory.sessions import ensure_default_session
+from cb_mcp.utils.agent_memory.sessions import (
+    ensure_default_session,
+    find_search_session,
+)
 
 if TYPE_CHECKING:
     from agentmemory import AgentMemoryClient, SessionResource
@@ -77,11 +80,23 @@ class AgentMemoryProvider:
         return ensure_default_session(
             self._client(),
             user_id,
-            jit_user_creation=bool(
-                self._settings.get("agent_memory_jit_user_creation", False)
-            ),
+            jit_user_creation=self._jit_user_creation,
             display_name=display_name,
         )
+
+    def search_session(
+        self, user_id: str, *, display_name: str | None = None
+    ) -> SessionResource | None:
+        return find_search_session(
+            self._client(),
+            user_id,
+            jit_user_creation=self._jit_user_creation,
+            display_name=display_name,
+        )
+
+    @property
+    def _jit_user_creation(self) -> bool:
+        return bool(self._settings.get("agent_memory_jit_user_creation", False))
 
     def audit_cluster_userid(self) -> str | None:
         """The hop-2 identity every call runs as, for the audit ``cb_userid``.

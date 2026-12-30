@@ -1,6 +1,7 @@
 """What a tool calls to get the session it should read or write.
 
-One function, ``get_caller_session``, so every tool resolves the user the same
+Two functions, ``get_caller_session`` for writes and
+``get_caller_search_session`` for searches, which resolve the user the same
 way: from the caller's token, through the configured claim, never from an
 argument.
 """
@@ -48,10 +49,23 @@ def get_caller_session(ctx: Context) -> CallerSession:
     """The calling user's id and session ``"0"``, created on first use."""
     provider = get_agent_memory_provider(ctx)
     user_id = current_user_id(provider.user_claim)
+    session = provider.default_session(user_id, display_name=_display_name())
+    return CallerSession(user_id, session)
+
+
+def get_caller_search_session(ctx: Context) -> SessionResource | None:
+    """An existing session of the calling user to search through, or ``None``.
+
+    Unlike ``get_caller_session`` it creates no session, so a search needs no
+    write access to Agent Memory.
+    """
+    provider = get_agent_memory_provider(ctx)
+    user_id = current_user_id(provider.user_claim)
+    return provider.search_session(user_id, display_name=_display_name())
+
+
+def _display_name() -> str | None:
+    """The caller's name for a user created just-in-time, if the token has one."""
     claims = current_claims()
     display_name = claims.get("name") or claims.get("preferred_username")
-    session = provider.default_session(
-        user_id,
-        display_name=display_name if isinstance(display_name, str) else None,
-    )
-    return CallerSession(user_id, session)
+    return display_name if isinstance(display_name, str) else None

@@ -4,11 +4,13 @@ Neither takes a user or a session argument, on purpose (PRD, "The central
 decisions"):
 
 * The user comes from the caller's OAuth token (AM-F3), via
-  ``get_caller_session``. A model cannot pass, guess or hallucinate another
-  user's id because there is no parameter to put it in.
+  ``get_caller_session`` / ``get_caller_search_session``. A model cannot
+  pass, guess or hallucinate another user's id because there is no parameter
+  to put it in.
 * The session is always ``"0"`` (AM-F4). Writes go there, and search covers
   every session of the user (AM-F5), so nothing about sessions is left to the
-  model.
+  model. A search creates no session: it goes through one the user already
+  has, and finds nothing for a user who has none.
 
 Errors follow the operational server's conventions:
 
@@ -42,6 +44,7 @@ from ...servers.agent_memory.constants import (
 )
 from ...utils.agent_memory.context import (
     get_agent_memory_provider,
+    get_caller_search_session,
     get_caller_session,
 )
 from ...utils.agent_memory.errors import (
@@ -85,6 +88,7 @@ def search_memory(
     try:
         result = _call_with_session(
             ctx,
+            get_caller_search_session,
             lambda session: session.search_memory(
                 query=query,
                 # "all": search every session of this user, not only session
@@ -94,6 +98,9 @@ def search_memory(
                 filters=FilterOptions(session_ids="all", relevant_k=limit),
             ),
         )
+        if result is None:
+            logger.info("Memory search skipped: the user has no sessions yet")
+            return []
         blocks = result.memory_blocks[:limit]
         logger.info(f"Memory search returned {len(blocks)} result(s)")
         return [_block_to_dict(block) for block in blocks]
@@ -126,7 +133,9 @@ def add_memory(ctx: Context, facts: list[str]) -> dict[str, Any]:
     try:
         cleaned = _validate_facts(facts)
         response = _call_with_session(
-            ctx, lambda session: session.add_memory(facts=cleaned)
+            ctx,
+            lambda c: get_caller_session(c).session,
+            lambda session: session.add_memory(facts=cleaned),
         )
         logger.info(
             f"Added memory: {response.accepted_count} accepted, "
@@ -149,8 +158,16 @@ def add_memory(ctx: Context, facts: list[str]) -> dict[str, Any]:
 # --- helpers -----------------------------------------------------------------
 
 
-def _call_with_session(ctx: Context, operation: Callable[[SessionResource], T]) -> T:
-    """Run ``operation`` on the caller's session "0".
+def _call_with_session(
+    ctx: Context,
+    get_session: Callable[[Context], SessionResource | None],
+    operation: Callable[[SessionResource], T],
+) -> T | None:
+    """Run ``operation`` on the caller's session from ``get_session``.
+
+    ``get_session`` is ``"0"`` (created if missing) for a write, or an
+    existing session for a search. Returns ``None``, without calling
+    ``operation``, when ``get_session`` finds no session.
 
     If Agent Memory rejects this server's access token (401), the cached
     client-credentials token is dropped and the whole call, including the
@@ -164,8 +181,12 @@ def _call_with_session(ctx: Context, operation: Callable[[SessionResource], T]) 
     """
     from agentmemory import AuthenticationError, AuthorizationError  # noqa: PLC0415
 
+    def run() -> T | None:
+        session = get_session(ctx)
+        return None if session is None else operation(session)
+
     try:
-        return operation(get_caller_session(ctx).session)
+        return run()
     except AuthenticationError as e:
         if isinstance(e, AuthorizationError):
             raise
@@ -175,7 +196,7 @@ def _call_with_session(ctx: Context, operation: Callable[[SessionResource], T]) 
             "Agent Memory rejected this server's access token; "
             "getting a new one and retrying once"
         )
-        return operation(get_caller_session(ctx).session)
+        return run()
 
 
 def _validate_facts(facts: list[str]) -> list[str]:

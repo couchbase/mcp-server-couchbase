@@ -84,13 +84,21 @@ class FakeUser:
     def __init__(self, user_id):
         self.user_id = user_id
         self.sessions = {}
+        self.refuse_writes = False  # a read-only Agent Memory credential
 
     def get_session(self, session_id):
         if session_id not in self.sessions:
             raise NotFoundError("session not found")
         return self.sessions[session_id]
 
+    def list_sessions(self, **_):
+        return SimpleNamespace(
+            sessions=[SimpleNamespace(session_id=sid) for sid in self.sessions]
+        )
+
     def create_session(self, session_id, **_):
+        if self.refuse_writes:
+            raise AuthorizationError("ams_r cannot create sessions")
         if session_id in self.sessions:
             raise ConflictError("exists")
         self.sessions[session_id] = FakeSession(self.user_id, session_id)
@@ -267,6 +275,16 @@ def test_search_for_a_missing_user_with_jit_off_raises_our_error(wire):
         search_memory(CTX, "x")
 
 
+def test_search_with_jit_on_creates_the_user_but_no_session(wire):
+    """JIT still applies to the user on a search; the new user has nothing yet."""
+    client = FakeClient()
+    wire(make_provider(client, agent_memory_jit_user_creation=True), {"sub": "carol"})
+
+    assert search_memory(CTX, "x") == []
+    assert client.created_users == [("carol", "carol")]
+    assert client.users["carol"].sessions == {}
+
+
 def test_missing_user_with_jit_on_creates_user_and_session_0(wire):
     client = FakeClient()
     wire(
@@ -350,6 +368,74 @@ def test_existing_user_without_session_0_gets_one_even_with_jit_off(wire):
     add_memory(CTX, ["x"])
 
     assert dave.sessions["0"].added == [["x"]]
+
+
+# --- search creates nothing ------------------------------------------------------
+
+
+def test_search_goes_through_another_session_when_the_user_has_no_session_0(wire):
+    """Memories stored by another client under another session are still found,
+    and no session "0" is created to find them."""
+    client = FakeClient()
+    erin = client.add_user("erin", with_default_session=False)
+    erin.sessions["chat-7"] = FakeSession("erin", "chat-7")
+    wire(make_provider(client), {"sub": "erin"})
+
+    results = search_memory(CTX, "anything")
+
+    assert results
+    (_, filters) = erin.sessions["chat-7"].searches[0]
+    assert filters.session_ids == "all"
+    assert set(erin.sessions) == {"chat-7"}
+
+
+def test_search_works_with_a_backend_that_refuses_writes(wire):
+    """A read-only Agent Memory credential: the search must not need a write."""
+    client = FakeClient()
+    erin = client.add_user("erin", with_default_session=False)
+    erin.sessions["chat-7"] = FakeSession("erin", "chat-7")
+    erin.refuse_writes = True
+    wire(make_provider(client), {"sub": "erin"})
+
+    assert search_memory(CTX, "anything")
+
+
+def test_search_prefers_session_0_when_the_user_has_it(wire):
+    client = FakeClient()
+    alice = client.add_user("alice")
+    alice.sessions["chat-7"] = FakeSession("alice", "chat-7")
+    wire(make_provider(client), {"sub": "alice"})
+
+    search_memory(CTX, "anything")
+
+    assert len(alice.sessions["0"].searches) == 1
+    assert alice.sessions["chat-7"].searches == []
+
+
+def test_search_for_a_user_with_no_sessions_returns_nothing_and_creates_nothing(wire):
+    client = FakeClient()
+    dave = client.add_user("dave", with_default_session=False)
+    wire(make_provider(client), {"sub": "dave"})
+
+    assert search_memory(CTX, "anything") == []
+    assert dave.sessions == {}
+
+
+def test_search_lists_sessions_when_the_user_record_leaves_them_out(wire):
+    client = FakeClient()
+    erin = client.add_user("erin", with_default_session=False)
+    erin.sessions["chat-7"] = FakeSession("erin", "chat-7")
+    record = SimpleNamespace(
+        user_id="erin",
+        sessions=None,
+        get_session=erin.get_session,
+        list_sessions=erin.list_sessions,
+    )
+    client.users["erin"] = record
+    wire(make_provider(client), {"sub": "erin"})
+
+    assert search_memory(CTX, "anything")
+    assert len(erin.sessions["chat-7"].searches) == 1
 
 
 def test_checks_run_on_every_call(wire):
