@@ -43,6 +43,7 @@ from cb_mcp.utils.agent_memory.backend_auth import (
     resolve_auth_mode,
 )
 from cb_mcp.utils.agent_memory.errors import AgentMemoryNotConfiguredError
+from cb_mcp.utils.agent_memory.health import check_health
 from cb_mcp.utils.agent_memory.sessions import (
     ensure_default_session,
     find_search_session,
@@ -89,10 +90,27 @@ class AgentMemoryProvider:
             self._client(),
             user_id,
             jit_user_creation=self._jit_user_creation,
-            # The server-level flag, which the core puts in every provider's
-            # settings. Missing means read-only, the server's own default.
-            read_only_mode=bool(self._settings.get("read_only_mode", True)),
+            read_only_mode=self._read_only_mode,
         )
+
+    def health(self, user_id: str | None) -> dict[str, Any]:
+        client = self._client()  # raises AgentMemoryNotConfiguredError
+        source = self._token_source
+        return check_health(
+            client,
+            user_id=user_id,
+            auth_mode=resolve_auth_mode(self._settings),
+            fetch_token=source.token if source is not None else None,
+            renew_token=self.renew_backend_token,
+            jit_user_creation=self._jit_user_creation,
+            read_only_mode=self._read_only_mode,
+        )
+
+    @property
+    def _read_only_mode(self) -> bool:
+        # The server-level flag, which the core puts in every provider's
+        # settings. Missing means read-only, the server's own default.
+        return bool(self._settings.get("read_only_mode", True))
 
     @property
     def _jit_user_creation(self) -> bool:

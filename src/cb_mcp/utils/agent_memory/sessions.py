@@ -103,7 +103,7 @@ def find_search_session(
         if jit_user_creation and not read_only_mode:
             return None
         raise AgentMemoryUserNotFoundError(
-            _user_not_found_message(user_id, jit_user_creation=jit_user_creation)
+            user_not_found_message(user_id, jit_user_creation=jit_user_creation)
         ) from None
 
     session_ids = _session_ids(user)
@@ -139,7 +139,7 @@ def _ensure_user(
     except NotFoundError:
         if not jit_user_creation:
             raise AgentMemoryUserNotFoundError(
-                _user_not_found_message(user_id, jit_user_creation=False)
+                user_not_found_message(user_id, jit_user_creation=False)
             ) from None
 
     try:
@@ -172,7 +172,7 @@ def _ensure_session(user: UserResource, session_id: str) -> SessionResource:
         return user.get_session(session_id)
 
 
-def _user_not_found_message(user_id: str, *, jit_user_creation: bool) -> str:
+def user_not_found_message(user_id: str, *, jit_user_creation: bool) -> str:
     """Why the user is missing and who can fix it, for the caller."""
     if not jit_user_creation:
         return (

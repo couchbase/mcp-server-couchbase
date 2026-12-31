@@ -597,6 +597,7 @@ The `agent-memory` server connects ready-made AI clients (Claude Desktop, Claude
 | --- | --- | --- |
 | `search_memory` | `couchbase-mcp:read` | Semantic search over everything the user has stored, from any client |
 | `add_memory` | `couchbase-mcp:write` | Stores 1–20 facts for the user (write tools are hidden while `CB_MCP_READ_ONLY_MODE` is `true`) |
+| `get_agent_memory_server_health` | `couchbase-mcp:read` | Reports whether Agent Memory is reachable, whether it accepts this server's credential, the state of its Couchbase cluster, models and background processor, and whether the caller has a user (never creates one), with hints on what to fix |
 
 **It runs over Streamable HTTP with MCP OAuth only.** It refuses to start on `stdio` or `sse`, or on HTTP without the `CB_MCP_OAUTH_JWT_*` settings: without an authenticated caller there is no user to scope memory to.
 
@@ -707,6 +708,13 @@ Operational Insights server categories:
 | `cluster-setup-and-health` | `get_server_configuration_status` |
 | `data-model-and-schema` | `operational_insights_get_databases_in_cluster`, `operational_insights_get_scopes_in_database`, `operational_insights_get_collections_in_scope`, `operational_insights_get_schema_for_collection` |
 | `query-and-index` | `operational_insights_run_query_sync`, `operational_insights_run_query_async`, `operational_insights_get_async_query_results`, `operational_insights_discard_async_query_results`, `operational_insights_cancel_async_query`, `operational_insights_explain_query`, `operational_insights_list_indexes`, `operational_insights_create_index` ✏️ |
+
+Agent Memory server categories:
+
+| Category | Tools |
+| --- | --- |
+| `cluster-setup-and-health` | `get_server_configuration_status`, `get_agent_memory_server_health` |
+| `memory` | `search_memory`, `add_memory` ✏️ |
 
 A name that is neither a tool nor a category is ignored with a warning in the startup log that suggests close matches and lists the valid categories. Categories also work in [`CB_MCP_CONFIRMATION_REQUIRED_TOOLS`](#requiring-confirmation-elicitation).
 

@@ -101,7 +101,9 @@ EXPECTED_LOGGER_NAMES = {
     "cb_mcp.utils.operational_insights.connection": "couchbase.mcp.operational-insights.utils.connection",
     "providers.operational_insights": "couchbase.mcp.operational-insights.providers.operational_insights",
     # agent-memory server
+    "cb_mcp.tools.agent_memory.health": "couchbase.mcp.agent-memory.tools.health",
     "cb_mcp.tools.agent_memory.memory": "couchbase.mcp.agent-memory.tools.memory",
+    "cb_mcp.utils.agent_memory.health": "couchbase.mcp.agent-memory.utils.health",
     "cb_mcp.utils.agent_memory.sessions": "couchbase.mcp.agent-memory.utils.sessions",
 }
 
