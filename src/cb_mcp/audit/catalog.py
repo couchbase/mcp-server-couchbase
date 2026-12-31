@@ -137,8 +137,9 @@ CATEGORY_SLOTS: dict[str, dict[str, int]] = {
         "config": 7,
     },
     # Agent Memory. Same axis, its own block: `config` for the shared status
-    # tool, `cluster` because every package must allocate the fail-closed
-    # category (see FAILSAFE_SLOT_REQUIRED below), and `memory` for
+    # tool, `cluster` for get_agent_memory_server_health (and because every
+    # package must allocate the fail-closed category, see
+    # FAILSAFE_SLOT_REQUIRED below), and `memory` for
     # search_memory/add_memory. `memory` takes slot 8, the first free one on
     # the shared axis, so slot 8 means "memory" in every block from now on.
     "agent_memory": {

@@ -235,6 +235,9 @@ TOOL_CLASSIFICATION: dict[str, dict[str, tuple[str, str]]] = {
     # as above: these names resolve to this block's ids, not another server's.
     "agent_memory": {
         "get_server_configuration_status": ("config", "read"),
+        # A health check of the backend service, like the operational
+        # server's test_cluster_connection.
+        "get_agent_memory_server_health": ("cluster", "read"),
         "search_memory": ("memory", "read"),
         "add_memory": ("memory", "write"),
     },

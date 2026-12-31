@@ -7,7 +7,7 @@ Memory SDK types, and ``core`` must stay free of every server's SDK.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ...core.contracts import ProviderLifecycle
 
@@ -36,6 +36,14 @@ class AgentMemoryProvider(ProviderLifecycle, Protocol):
         write access. ``None`` means there is nothing to search; a missing user
         raises ``AgentMemoryUserNotFoundError`` unless JIT is on and the server
         is read-write, where their first ``add_memory`` creates them.
+        """
+
+    def health(self, user_id: str | None) -> dict[str, Any]:
+        """A health report on the Agent Memory service, for this caller.
+
+        See ``cb_mcp.utils.agent_memory.health``. Creates nothing. Raises
+        ``AgentMemoryNotConfiguredError`` when no endpoint or credential is
+        set; every other problem is reported in the result.
         """
 
     def renew_backend_token(self) -> bool:
